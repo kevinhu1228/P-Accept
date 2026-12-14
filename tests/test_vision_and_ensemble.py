@@ -176,8 +176,6 @@ def test_ensemble_aggregation_helpers() -> None:
         n_permutations=3,
         dim_percentiles={"overall": 0.9, "novelty": 0.8},
         dim_mean_ranks={"overall": 1.2, "novelty": 1.4},
-        pl_theta_candidate=1.0,
-        pl_margin=0.6,
         rel_score_candidate=8.0,
         rel_score_ref_mean=6.0,
         rel_score_ref_std=1.0,
@@ -199,8 +197,6 @@ def test_ensemble_aggregation_helpers() -> None:
         n_permutations=3,
         dim_percentiles={"overall": 0.5, "novelty": 0.6},
         dim_mean_ranks={"overall": 2.0, "novelty": 1.8},
-        pl_theta_candidate=0.2,
-        pl_margin=0.2,
         rel_score_candidate=7.0,
         rel_score_ref_mean=6.0,
         rel_score_ref_std=1.0,
@@ -301,6 +297,7 @@ class _ScriptedEnsembleEval(BaseOfflineEvaluator):
         *,
         supports_vision: bool,
         cand_wins: bool,
+        cand_rank_idx: int | None = None,
         flaw_severity: str = "none",
         champion_strength: str = "best_paper_caliber",
     ) -> None:
@@ -308,6 +305,7 @@ class _ScriptedEnsembleEval(BaseOfflineEvaluator):
         self.model = model
         self.supports_vision = supports_vision
         self.cand_wins = cand_wins
+        self.cand_rank_idx = cand_rank_idx
         self.flaw_severity = flaw_severity
         self.champion_strength = champion_strength
         self.stage_a_images: list[list | None] = []
@@ -376,7 +374,10 @@ class _ScriptedEnsembleEval(BaseOfflineEvaluator):
             else:
                 ordered_ids.append(aid)
         if cand_id:
-            if self.cand_wins:
+            if self.cand_rank_idx is not None:
+                idx = max(0, min(len(ordered_ids), self.cand_rank_idx))
+                ranked = ordered_ids[:idx] + [cand_id] + ordered_ids[idx:]
+            elif self.cand_wins:
                 ranked = [cand_id, *ordered_ids]
             else:
                 ranked = [*ordered_ids, cand_id]
@@ -509,7 +510,7 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
         "codex-cli", "model-a", supports_vision=True, cand_wins=True, flaw_severity="major", champion_strength="weak"
     )
     eval_b = _ScriptedEnsembleEval(
-        "claude-cli", "model-b", supports_vision=False, cand_wins=False, flaw_severity="none", champion_strength="best_paper_caliber"
+        "claude-cli", "model-b", supports_vision=False, cand_wins=False, cand_rank_idx=2, flaw_severity="none", champion_strength="best_paper_caliber"
     )
     registry = {
         "codex:model-a": eval_a,
@@ -562,13 +563,14 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
     payload = json.loads(out_pdf.with_suffix(".json").read_text(encoding="utf-8"))
     # Protocol receipt records vision=True since primary model actually used vision
     assert payload["protocol_audit"]["vision"] is True
-    # Stage A veto/champion aggregated across both models ('major'+'weak' + 'none'+'best_paper_caliber' -> 'minor'+'solid')
-    assert payload["calibration"]["positioning"]["veto_capped"] is False
+    assert "tier_key" in payload["calibration"]["positioning"]
+    assert "veto_capped" not in payload["calibration"]["positioning"]
     # Stage C pairwise merged across BOTH models: 1.0 win rate + 0.0 win rate -> 0.5
     assert payload["pairwise"]["model"] == "codex-cli:model-a + claude-cli:model-b"
     assert payload["pairwise"]["pw_win_rate"] == pytest.approx(0.5)
     assert payload["ranking"]["model"] == "codex-cli:model-a + claude-cli:model-b"
-    assert payload["ranking"]["dim_percentiles"]["overall"] == pytest.approx(0.5)
+    assert payload["ranking"]["dim_percentiles"]["overall"] == pytest.approx(0.9)
+    assert payload["ranking"]["borda_mean"] == pytest.approx(0.9, abs=0.01)
 
     # Stage 2 also ran with BOTH ensemble models (not dropped to models_to_run[:1])
     oral_res = payload["oral_comparison"]
@@ -576,7 +578,7 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
     assert len(oral_res["ensemble_rankings"]) == 2
     assert oral_res["ranking"]["model"] == "codex-cli:model-a + claude-cli:model-b"
     assert oral_res["pairwise"]["model"] == "codex-cli:model-a + claude-cli:model-b"
-    assert oral_res["overall_percentile"] == pytest.approx(0.5)
+    assert oral_res["overall_percentile"] == pytest.approx(0.9)
 
     # 3. Verify vision=False in protocol receipt when NO active model supports vision
     eval_c = _ScriptedEnsembleEval("claude-cli", "model-c", supports_vision=False, cand_wins=True)

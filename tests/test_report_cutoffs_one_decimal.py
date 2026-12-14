@@ -21,10 +21,10 @@ CUTOFFS = classify_positioning(0.5, PI)["venue_cutoffs"]
 @pytest.mark.parametrize("boundary", ["borderline_reject", "borderline_accept", "accept", "strong_accept"])
 def test_printed_cutoffs_match_label(boundary, offset) -> None:
     p = CUTOFFS[boundary] + offset
-    cal = dict(PAYLOAD["calibration"], p_accept=p, p_single_shot=p, positioning=classify_positioning(p, PI))
+    cal = dict(PAYLOAD["calibration"], p_accept=p, positioning=classify_positioning(p, PI))
     md = format_report_markdown("Draft", PAYLOAD["venue"], SimpleNamespace(**PAYLOAD["ranking"]), cal, PAYLOAD["dossier"])
 
-    printed_p = float(re.search(r"\(Oracle Consensus Merit\)\*\* \| \*\*([\d.]+)%", md).group(1))
+    printed_p = float(re.search(r"\(Calibrated Observable\)\*\* \| \*\*([\d.]+)%", md).group(1))
     row = next(line for line in md.splitlines() if line.startswith("| **Positioning Tier**"))
     label = re.search(r"\| \*\*Positioning Tier\*\* \| \*\*(.+?)\*\*", row).group(1)
     printed_cuts = [float(c) for c in re.findall(r"`[<≥]([\d.]+)%`", row)]

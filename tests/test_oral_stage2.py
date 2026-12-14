@@ -18,7 +18,6 @@ from p_accept.oral import (
     eligible,
     format_basket_mix,
     ordinal,
-    recency_adjusted_score,
     search_oral_peers,
 )
 from p_accept.pdf_report import build_report_html, render_report_pdf
@@ -45,9 +44,6 @@ def test_cohort_tier_summary_and_standing() -> None:
     assert format_basket_mix({"award": 6, "main": 4}) == "6 Best/Nominee + 4 Accepted"
     assert format_basket_mix({"award": 6, "main": 4}, zh=True) == "6 篇最佳/提名 + 4 篇录用"
     assert ordinal(73) == "73rd" and ordinal(81) == "81st" and ordinal(12) == "12th" and ordinal(83) == "83rd"
-    assert recency_adjusted_score(0.8333, 0.0) == pytest.approx(0.8333, abs=1e-4)
-    assert recency_adjusted_score(0.8333, -0.45) == pytest.approx(0.6946, abs=1e-3)
-    assert recency_adjusted_score(0.60, -0.45) == pytest.approx(0.4056, abs=1e-3)
 
     st_top = classify_oral_standing(0.85, "oral")
     assert st_top["key"] == "top_quartile"
@@ -357,47 +353,18 @@ def test_number_line_and_stage2_pdf_en_zh(tmp_path: Path) -> None:
     assert "Top Oral Paper 1" in md
 
 
-def test_strong_accept_requires_stage2_over_50_percent() -> None:
-    from p_accept.calibration import apply_stage2_strong_accept_gate
-
+def test_stage2_never_mutates_stage1_verdict() -> None:
+    """Stage 2 scores relative top-tier standing independently without capping Stage 1 Strong Accept."""
     sample_json = Path("examples/example_report_ICLR2025_Oral.json")
     payload = json.loads(sample_json.read_text(encoding="utf-8"))
     orig_p = float(payload["calibration"]["p_accept"]) * 100.0
-    base_pos = dict(payload["calibration"]["positioning"])
-    assert base_pos["tier_index"] == 4
-    assert base_pos["label"] == "Strong Accept"
+    p_low = json.loads(json.dumps(payload))
+    p_low["oral_comparison"]["accepted_score"] = 0.42
 
-    # Stage 2 score == 50% or below (<= 0.50) caps Strong Accept -> Accept without altering P(Accept).
-    for low_score in (0.42, 0.50):
-        gated = apply_stage2_strong_accept_gate(
-            base_pos, {"status": "scored", "accepted_score": low_score}
-        )
-        assert gated["tier_index"] == 3
-        assert gated["label"] == "Accept"
-        assert gated["stage2_capped"] is True
+    html_en = build_report_html(p_low, lang="en")
+    assert f">{orig_p:.1f}%<" in html_en
+    assert ">Strong Accept</div>" in html_en
+    assert "Acceptance Probability unchanged" in html_en
 
-        p_low = json.loads(json.dumps(payload))
-        p_low["oral_comparison"]["accepted_score"] = low_score
-        html_en = build_report_html(p_low, lang="en")
-        assert f">{orig_p:.1f}%<" in html_en
-        assert ">Accept</div>" in html_en
-        assert ">Strong Accept</div>" not in html_en
-        assert "did not exceed 50%" in html_en
-
-        html_zh = build_report_html(p_low, lang="zh")
-        assert ">建议录用</div>" in html_zh
-        assert ">强烈推荐</div>" not in html_zh
-        assert "未超过 50%" in html_zh
-
-    # Stage 2 score strictly > 50% retains Strong Accept.
-    kept = apply_stage2_strong_accept_gate(
-        base_pos, {"status": "scored", "accepted_score": 0.51}
-    )
-    assert kept["tier_index"] == 4
-    assert kept["label"] == "Strong Accept"
-    assert kept["stage2_capped"] is False
-
-    # When Stage 2 did not run, Strong Accept stays unchanged.
-    no_s2 = apply_stage2_strong_accept_gate(base_pos, None)
-    assert no_s2["tier_index"] == 4
-    assert no_s2["stage2_capped"] is False
+    html_zh = build_report_html(p_low, lang="zh")
+    assert ">强烈推荐</div>" in html_zh

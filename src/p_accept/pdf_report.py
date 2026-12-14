@@ -22,15 +22,10 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from p_accept.calibration import (
-    POSITIONING_TIERS,
-    apply_stage2_strong_accept_gate,
-    classify_positioning,
-    oracle_merit_probability,
-)
+from p_accept.calibration import classify_positioning
 from p_accept.protocol import format_peer_provenance
-from p_accept.ranking import DIMENSIONS, DIMENSIONS_V2
-from p_accept.report import oral_summary, order_margins, veto_cap_note
+from p_accept.ranking import DIMENSIONS
+from p_accept.report import oral_summary, order_margins
 
 # Restrained archival print ink palette (pure paper, rich ink, hairline gray, 1 quiet accent)
 INK = {
@@ -108,43 +103,11 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
     venue_label = f"{venue} {year}" if year else venue
     pi_v = float(cal.get("venue_accept_rate", 0.25))
 
-    vn = payload.get("venue_noise_info") or {}
-    noise_v = vn.get("noise_ratio_v")
-    n_rev = vn.get("n_reviewers")
+    p_main = float(cal.get("p_accept", pi_v))
+    lo_main = float(cal.get("ci_low", p_main))
+    hi_main = float(cal.get("ci_high", p_main))
 
-    if "p_single_shot" in cal:
-        p_main = float(cal["p_accept"])
-        lo_main = float(cal["ci_low"])
-        hi_main = float(cal["ci_high"])
-        p_ss = float(cal["p_single_shot"])
-        ss_lo = float(cal.get("single_shot_ci_low", lo_main))
-        ss_hi = float(cal.get("single_shot_ci_high", hi_main))
-    elif "p_oracle" in cal:
-        p_main = float(cal["p_oracle"])
-        lo_main = float(cal.get("oracle_ci_low", cal["ci_low"]))
-        hi_main = float(cal.get("oracle_ci_high", cal["ci_high"]))
-        p_ss = float(cal["p_accept"])
-        ss_lo = float(cal["ci_low"])
-        ss_hi = float(cal["ci_high"])
-    else:
-        p_ss = float(cal.get("p_accept", pi_v))
-        ss_lo = float(cal.get("ci_low", p_ss))
-        ss_hi = float(cal.get("ci_high", p_ss))
-        p_main = oracle_merit_probability(p_ss, pi_v, venue_noise_ratio=noise_v, venue_n_reviewers=n_rev)
-        lo_main = oracle_merit_probability(ss_lo, pi_v, venue_noise_ratio=noise_v, venue_n_reviewers=n_rev)
-        hi_main = oracle_merit_probability(ss_hi, pi_v, venue_noise_ratio=noise_v, venue_n_reviewers=n_rev)
-
-    oral = payload.get("oral_comparison") or {}
-    pos = cal.get("positioning") or classify_positioning(
-        p_main,
-        pi_v,
-        fatal_flaw_severity=dos.get("fatal_flaw_severity"),
-        champion_strength=dos.get("champion_strength"),
-        p_single_shot=p_ss,
-        venue_noise_ratio=noise_v,
-        venue_n_reviewers=n_rev,
-    )
-    pos = apply_stage2_strong_accept_gate(pos, oral)
+    pos = cal.get("positioning") or classify_positioning(p_main, pi_v)
 
     cand_raw = str(payload.get("candidate_title") or "").strip()
     if not cand_raw:
@@ -161,9 +124,7 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
 
     dim_pcts = rk.get("dim_percentiles") or {}
     dim_ranks = rk.get("dim_mean_ranks") or {}
-    active_dims = [
-        d for d in (DIMENSIONS_V2 if "veto_resistance" in dim_pcts else DIMENSIONS) if d in dim_pcts
-    ]
+    active_dims = [d for d in DIMENSIONS if d in dim_pcts] or list(dim_pcts.keys())
     overall_rank = float(dim_ranks.get("overall", (k_refs + 1) / 2.0))
     overall_pct = float(dim_pcts.get("overall", 0.5))
 
@@ -177,9 +138,6 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
         "p_main": p_main,
         "lo_main": lo_main,
         "hi_main": hi_main,
-        "p_ss": p_ss,
-        "ss_lo": ss_lo,
-        "ss_hi": ss_hi,
         "pos": pos,
         "k_refs": k_refs,
         "n_perm": n_perm,
@@ -193,7 +151,7 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
         "audit": audit,
         "oral": payload.get("oral_comparison") or {},
         "sanity": (audit or {}).get("sanity_check") or payload.get("sanity_check") or {},
-        "recency_offset": float(cal.get("recency_logit_offset") or 0.0),
+        "borda_mean": float(cal.get("borda_mean", rk.get("borda_mean", overall_pct))),
     }
 
 
@@ -819,7 +777,7 @@ def _oral_stage2_html(
     dim_ranks = rk.get("dim_mean_ranks") or {}
     dim_html = ""
     if dim_pcts:
-        o_dims = [d for d in (DIMENSIONS_V2 if "veto_resistance" in dim_pcts else DIMENSIONS) if d in dim_pcts]
+        o_dims = [d for d in DIMENSIONS if d in dim_pcts] or list(dim_pcts.keys())
         dim_cells = []
         for d in o_dims:
             dlbl = _ZH_DIM_LABELS.get(d, d.replace("_", " ").title()) if zh else d.replace("_", " ").title()
@@ -1029,7 +987,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
     p_main = vm["p_main"] * 100.0
     lo_main = vm["lo_main"] * 100.0
     hi_main = vm["hi_main"] * 100.0
-    p_ss = vm["p_ss"] * 100.0
+    borda_m = float(vm["borda_mean"])
     pi_pct = vm["pi_v"] * 100.0
     lift = float(pos["lift_vs_prior"])
     n_total = vm["k_refs"] + 1
@@ -1093,19 +1051,16 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
 
     if is_zh:
         base_sum = _ZH_TIER_SUMMARIES.get(tier_idx, str(pos.get("summary", "")))
-        s2_gate = f"{pos['stage2_gate_note_zh']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note_zh")) else ""
         card_summary = (
             f"{base_sum}与 {vm['k_refs']} 篇 {vm['venue']} 往年录用论文匿名对比后，"
             f"本稿综合排名第 {vm['overall_rank']:.1f}/{n_total} 位"
-            f"（约为该会议 {pi_pct:.1f}% 历史录用率的 {lift:.2f} 倍）。{pw_clause}{s2_gate}{veto_cap_note(pos, lang='zh')}"
+            f"（约为该会议 {pi_pct:.1f}% 历史录用率的 {lift:.2f} 倍）。{pw_clause}"
         )
     else:
-        s2_gate = f" {pos['stage2_gate_note']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note")) else ""
-        veto_note = f" {veto_cap_note(pos)}" if pos.get("veto_capped") else ""
         card_summary = (
             f"{pos.get('summary', '')} "
             f"Evaluated blindly against {vm['k_refs']} accepted {vm['venue']} papers, this manuscript ranks "
-            f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the venue's {pi_pct:.1f}% acceptance rate).{pw_clause}{s2_gate}{veto_note}"
+            f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the venue's {pi_pct:.1f}% acceptance rate).{pw_clause}"
         )
     s2_status = oral_summary(vm["oral"], lang=lang_code) if vm["oral"].get("status") != "scored" else ""
     if s2_status:
@@ -1209,23 +1164,28 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             conc_pct = float(sanity_align["concordance"]) * 100.0
             d_val = float(sanity_align["somers_d"])
             tied_cnt = int(sanity_align.get("tied_pairs") or 0)
-            exp_c = sanity_align.get("expected_concordance")
+            p_u = sanity_align.get("p_value_upper")
+            p_l = sanity_align.get("p_value_lower")
             if is_zh:
                 pair_s = (
                     f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} 胜、{tied_cnt} 平"
                     if tied_cnt > 0
                     else f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} 对"
                 )
-                exp_s = f"，会议噪声预期 ~{float(exp_c)*100:.0f}%" if exp_c else ""
-                align_sub = f"同行层级对齐度 {conc_pct:.0f}%（D={d_val:+.2f}，{pair_s}{exp_s}）"
+                p_s = f"，p_low={float(p_l):.4f}" if sanity_status == "fail" and p_l is not None else (
+                    f"，p_up={float(p_u):.4f}" if p_u is not None else ""
+                )
+                align_sub = f"同行层级对齐度 {conc_pct:.0f}%（D={d_val:+.2f}，{pair_s}{p_s}）"
             else:
                 pair_s = (
                     f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']}, {tied_cnt} ties"
                     if tied_cnt > 0
                     else f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} pairs"
                 )
-                exp_s = f", venue-noise expectation ~{float(exp_c)*100:.0f}%" if exp_c else ""
-                align_sub = f"Peer Alignment {conc_pct:.0f}% (D={d_val:+.2f}, {pair_s}{exp_s})"
+                p_s = f", perm p_lower={float(p_l):.4f}" if sanity_status == "fail" and p_l is not None else (
+                    f", perm p_upper={float(p_u):.4f}" if p_u is not None else ""
+                )
+                align_sub = f"Peer Alignment {conc_pct:.0f}% (D={d_val:+.2f}, {pair_s}{p_s})"
         elif sanity:
             align_sub = (
                 "同行层级对齐度：未验证（参考池层级对比不足）"
@@ -1255,7 +1215,6 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
 
     today_str = date.today().strftime("%Y-%m-%d") if is_zh else date.today().strftime("%d %b %Y")
     has_stage2 = bool(stage2_card_html)
-    rec_off = float(vm.get("recency_offset") or 0.0)
     scurve_svg = _render_positioning_scurve_svg(
         p_main,
         lo_main,
@@ -1267,11 +1226,6 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         lang=lang_code,
     )
     hex_profile_svg = _render_hex_profile_svg(vm, accent, lang=lang_code)
-    rec_foot = (
-        (f" · 跨年校正 {rec_off:+.2f}" if is_zh else f" · Prior-yr adj {rec_off:+.2f}")
-        if abs(rec_off) > 1e-6
-        else ""
-    )
     scurve_cap = stage2_cap or (
         f"纵轴为第一阶段校准录用概率（{vm['venue']} 均值 {pi_pct:.0f}%）；横轴在跨过录用线后进入饱和高分区。"
         if is_zh
@@ -1314,13 +1268,13 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "verdict_eye": "综合定位",
             "prob_eye": "录用概率",
             "range_lbl": "90% 置信区间：",
-            "ss_lbl": "单次抽签：",
+            "ss_lbl": "Borda 均分：",
             "venue_avg_lbl": "历史录用率：",
             "profile_h2": "多维度同行站位",
             "profile_sub": f"{vm['k_refs']} 篇往年录用同行",
             "curve_h2": "综合定位曲线",
             "curve_sub": "第一 + 第二阶段" if has_stage2 else "第一阶段",
-            "card_foot": f"P-Accept 盲审评估 · 评审模型：{vm['model']}{align_foot_zh}{rec_foot} · {today_str}",
+            "card_foot": f"P-Accept 盲审评估 · 评审模型：{vm['model']}{align_foot_zh} · {today_str}",
             "s1_t": "相对优势",
             "s1_s": "领先往年录用论文的亮点",
             "s2_t": "优先修改项",
@@ -1330,8 +1284,8 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "champ_h": "支持理由",
             "flaw_h": "核心拒稿风险",
             "fb_note": (
-                f"说明：“录用概率”估计论文通过 {vm['venue']} 共识质量门槛的概率（基于该会议 {pi_pct:.1f}% 历史录用率校准）；"
-                f"“单次抽签概率”则包含人工审稿人随机分配带来的单次投稿波动。所有作者、单位与会议标识均在离线打分前自动脱敏清除。"
+                f"说明：“录用概率”基于对称 Borda 充分统计量与 Firth-Jeffreys 单调逻辑校准，并按 {vm['venue']} 历史录用率（{pi_pct:.1f}%）完成先验校准。"
+                "所有作者、单位与会议标识均在离线打分前自动脱敏清除。"
             ),
         }
         if is_zh
@@ -1342,14 +1296,14 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "part2": "Part II &nbsp;·&nbsp; Review Feedback",
             "verdict_eye": "Standing Verdict",
             "prob_eye": "Acceptance Probability",
-            "range_lbl": "90% range: ",
-            "ss_lbl": "Single-shot odds: ",
+            "range_lbl": "90% CI: ",
+            "ss_lbl": "Borda mean: ",
             "venue_avg_lbl": "Venue avg: ",
             "profile_h2": "Peer-Anchored Profile",
             "profile_sub": f"{vm['k_refs']} accepted peers",
             "curve_h2": "Positioning Curve",
             "curve_sub": "Stage 1 + Stage 2" if has_stage2 else "Stage 1",
-            "card_foot": f"P-Accept Blind Review · Evaluator: {vm['model']}{align_foot_en}{rec_foot} · {today_str}",
+            "card_foot": f"P-Accept Blind Review · Evaluator: {vm['model']}{align_foot_en} · {today_str}",
             "s1_t": "Strengths",
             "s1_s": "Where this draft outperforms accepted peers",
             "s2_t": "Priority Revisions",
@@ -1359,9 +1313,9 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "champ_h": "Champion Case",
             "flaw_h": "Primary Rejection Risk",
             "fb_note": (
-                f"Acceptance Probability estimates whether the manuscript clears {vm['venue']}'s consensus quality bar "
-                f"(calibrated to its {pi_pct:.1f}% historical acceptance rate), while Single-Shot Odds reflects the noisier "
-                f"outcome of a single submission after human reviewer randomness. All author and venue identifiers were stripped before offline scoring."
+                f"Acceptance Probability is calibrated directly to {vm['venue']}'s historical acceptance rate ({pi_pct:.1f}%) "
+                f"via monotone Firth-Jeffreys logistic regression on symmetric Borda sufficient statistics. "
+                f"All author and venue identifiers were stripped before offline scoring."
             ),
         }
     )
@@ -1885,7 +1839,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         <div class="prob-display">{p_main:.1f}%</div>
         <div class="prob-meta">
           {txt['range_lbl']}<strong>{lo_main:.1f}%–{hi_main:.1f}%</strong><br/>
-          {txt['ss_lbl']}<strong>{p_ss:.1f}%</strong> &nbsp;·&nbsp; {txt['venue_avg_lbl']}{pi_pct:.1f}%
+          {txt['ss_lbl']}<strong>{borda_m:.3f}</strong> &nbsp;·&nbsp; {txt['venue_avg_lbl']}{pi_pct:.1f}%
         </div>
       </div>
       {stage2_card_html}
@@ -2053,7 +2007,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax.plot([4.55, 4.55], [7.88, 8.82], color=INK["rule"], linewidth=0.9)
         ax.text(4.82, 8.74, "ACCEPTANCE PROBABILITY", fontsize=8, fontweight="bold", color=INK["light"])
         ax.text(4.82, 8.15, f"{vm['p_main']*100:.1f}%", fontsize=30, fontweight="bold", color=INK["black"])
-        ax.text(4.82, 7.82, f"90% range: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Single-shot: {vm['p_ss']*100:.1f}%", fontsize=8.4, color=INK["muted"])
+        ax.text(4.82, 7.82, f"90% CI: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Borda: {vm['borda_mean']:.3f}", fontsize=8.4, color=INK["muted"])
         ax.plot([0.95, 7.55], [7.55, 7.55], color=INK["rule_soft"], linewidth=0.8)
 
         summary = textwrap.fill(

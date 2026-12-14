@@ -26,7 +26,7 @@ def _scripted_evaluator(fmt):
         order = [fmt(aid) for aid, _ in sorted(blocks, key=lambda b: -TRUE_SCORE[b[1]])]
         parsed = {
             "ranking": order,
-            "rankings": {dim: order for dim in ranking.DIMENSIONS_V2},
+            "rankings": {dim: order for dim in ranking.DIMENSIONS},
             "relative_scores": {fmt(aid): TRUE_SCORE[tag] for aid, tag in blocks},
             "brief_rationales": {fmt(aid): f"rationale for {tag}" for aid, tag in blocks},
         }

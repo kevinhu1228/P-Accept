@@ -160,7 +160,19 @@ def test_stage_a_zero_candidate_header_and_filename_leak(tmp_path: Path) -> None
                 model="mock-blind",
                 provider="mock",
                 raw_text="{}",
-                parsed={"research_area": "eda", "fatal_flaw_severity": "minor", "champion_strength": "solid"},
+                parsed={
+                    "research_area": "eda",
+                    "novelty_and_delta_audit": "Novel hardware delta.",
+                    "methodology_and_soundness_audit": "Sound derivations.",
+                    "full_evaluation_and_visual_audit": "Strong benchmarks.",
+                    "writing_and_presentation_audit": "Clear writing.",
+                    "fatal_flaw_severity": "minor",
+                    "fatal_flaw_reason": "Minor missing ablation.",
+                    "champion_strength": "solid",
+                    "champion_reason": "Solid engineering improvement.",
+                    "key_strengths": ["Fast kernel"],
+                    "key_weaknesses_and_gaps": ["Need wider sweep"],
+                },
             )
 
     ev = _CaptureEval()

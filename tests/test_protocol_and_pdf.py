@@ -39,29 +39,25 @@ def test_validate_protocol_args_flags_every_shortcut() -> None:
     standard = SimpleNamespace(
         k=10,
         permutations=3,
-        pipeline="v2",
         ref_selection="topic_matched",
         no_vision=False,
         no_pairwise=False,
         no_swap_pairwise=False,
         joint_dims=False,
-        no_noise_scaling=False,
     )
     assert validate_protocol_args(standard) == []
 
     shortcuts = SimpleNamespace(
         k=5,
         permutations=1,
-        pipeline="v1",
         ref_selection="random",
         no_vision=True,
         no_pairwise=True,
         no_swap_pairwise=True,
         joint_dims=True,
-        no_noise_scaling=True,
     )
     devs = validate_protocol_args(shortcuts)
-    assert len(devs) == 9
+    assert len(devs) == 7
 
 
 def test_cli_blocks_nonstandard_flags_without_permission(tmp_path, capsys) -> None:
@@ -141,7 +137,6 @@ def test_pdf_report_renderer_chrome_and_matplotlib_and_override_banner(tmp_path)
         override_reason="User requested quick 6-peer check",
         k_refs=6,
         permutations=3,
-        pipeline="v2.5",
         ref_selection="topic_matched",
         ref_source="local:refs",
         ref_year=2025,
@@ -149,7 +144,6 @@ def test_pdf_report_renderer_chrome_and_matplotlib_and_override_banner(tmp_path)
         independent_dims=True,
         pairwise=True,
         bidirectional_pairwise=True,
-        noise_scaling=True,
         blinding_audit_passed=True,
     )
 
@@ -238,9 +232,9 @@ def test_peer_sidecar_flows_to_receipt_markdown_and_bilingual_html(tmp_path, mon
     )
     receipt = build_protocol_receipt(
         deviations=[], override_reason="Four peers for the report test", k_refs=4,
-        permutations=3, pipeline="v2", ref_selection="topic_matched", ref_source="local:refs",
+        permutations=3, ref_selection="topic_matched", ref_source="local:refs",
         ref_year=2026, vision=True, independent_dims=True, pairwise=False,
-        bidirectional_pairwise=False, noise_scaling=True, blinding_audit_passed=True, pool_audit=pool,
+        bidirectional_pairwise=False, blinding_audit_passed=True, pool_audit=pool,
     )
     assert receipt["provenance_counts"] == {source: 1 for _, _, source in sources.values()}
     for peer in receipt["references"]:
@@ -267,7 +261,7 @@ def test_peer_sidecar_flows_to_receipt_markdown_and_bilingual_html(tmp_path, mon
         assert f"{zh} 1" in chinese
 
 
-def test_blind_preserves_latex_fractions_and_head_tail_and_damped_core() -> None:
+def test_blind_preserves_latex_fractions_and_head_tail_and_symmetric_borda() -> None:
     from p_accept.blind import blind_paper
     from p_accept.ranking import ComparativeRankResult
 
@@ -284,38 +278,14 @@ def test_blind_preserves_latex_fractions_and_head_tail_and_damped_core() -> None
     assert "[... middle section omitted due to uniform cohort character budget" in bp.blind_text
     assert "Therefore Theorem 1 holds with tight sample complexity." in bp.blind_text
 
-    # 2. Damped r_min_core prevents a single weak axis from double-tanking a standout paper,
-    #    while still penalizing papers weak on 2+ core axes.
-    rk_single_weak = ComparativeRankResult(
+    # 2. Symmetric Borda mean weights all 6 dimensions equally and quantizes to k/(DKM).
+    rk = ComparativeRankResult(
         candidate_key="C",
         model="m",
         k_refs=10,
         n_permutations=3,
         dim_percentiles={"novelty": 1.0, "methodology": 0.9, "experiments": 0.0, "clarity": 0.9, "veto_resistance": 0.85, "overall": 0.9},
         dim_mean_ranks={"novelty": 1.0, "methodology": 2.0, "experiments": 11.0, "clarity": 2.0, "veto_resistance": 2.5, "overall": 2.0},
-        pl_theta_candidate=0.5,
-        pl_margin=0.4,
-        rel_score_candidate=8.0,
-        rel_score_ref_mean=5.5,
-        rel_score_ref_std=1.5,
-        rel_score_z=1.6,
-        perm_std_overall=0.0,
     )
-    assert abs(rk_single_weak.feature_dict_v2()["r_min_core"] - 0.45) < 1e-6
-
-    rk_multi_weak = ComparativeRankResult(
-        candidate_key="C2",
-        model="m",
-        k_refs=10,
-        n_permutations=3,
-        dim_percentiles={"novelty": 0.2, "methodology": 0.2, "experiments": 0.2, "clarity": 0.8, "veto_resistance": 0.2, "overall": 0.2},
-        dim_mean_ranks={"novelty": 9.0, "methodology": 9.0, "experiments": 9.0, "clarity": 3.0, "veto_resistance": 9.0, "overall": 9.0},
-        pl_theta_candidate=-0.5,
-        pl_margin=-0.5,
-        rel_score_candidate=4.0,
-        rel_score_ref_mean=6.0,
-        rel_score_ref_std=1.5,
-        rel_score_z=-1.3,
-        perm_std_overall=0.0,
-    )
-    assert abs(rk_multi_weak.feature_dict_v2()["r_min_core"] - 0.20) < 1e-6
+    assert rk.borda_bin_denom == 180
+    assert rk.borda_mean == pytest.approx((1.0 + 0.9 + 0.0 + 0.9 + 0.85 + 0.9) / 6.0, abs=1.0 / 180)

@@ -31,6 +31,67 @@ CHAMPION_STRENGTH_MAP: dict[str, float] = {
     "best_paper_caliber": 1.0,
 }
 
+VALID_FLAW_SEVERITIES: frozenset[str] = frozenset(VETO_SEVERITY_MAP.keys())
+VALID_CHAMPION_STRENGTHS: frozenset[str] = frozenset(CHAMPION_STRENGTH_MAP.keys())
+
+_V3_REQUIRED_STR_FIELDS: tuple[str, ...] = (
+    "research_area",
+    "novelty_and_delta_audit",
+    "methodology_and_soundness_audit",
+    "full_evaluation_and_visual_audit",
+    "writing_and_presentation_audit",
+    "fatal_flaw_severity",
+    "fatal_flaw_reason",
+    "champion_strength",
+    "champion_reason",
+)
+
+_FORENSIC_REQUIRED_STR_FIELDS: tuple[str, ...] = (
+    "research_area",
+    "core_contribution_and_novelty_verdict",
+    "methodology_and_soundness_audit",
+    "empirical_strength_and_baseline_audit",
+    "writing_and_presentation_audit",
+    "overall_technical_severity",
+)
+
+
+def validate_dossier_payload(parsed: Any, *, prompt_version: str = "v3_full_veto") -> dict[str, Any]:
+    """Strictly validate a Stage A Forensic Technical Audit JSON response."""
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("Stage A dossier response must be a non-empty JSON object.")
+
+    req_fields = _V3_REQUIRED_STR_FIELDS if prompt_version == "v3_full_veto" else _FORENSIC_REQUIRED_STR_FIELDS
+    validated: dict[str, Any] = dict(parsed)
+
+    for key in req_fields:
+        val = parsed.get(key)
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"Stage A dossier missing or empty required string field {key!r}.")
+        validated[key] = val.strip()
+
+    if prompt_version == "v3_full_veto":
+        sev = validated["fatal_flaw_severity"].lower()
+        if sev not in VALID_FLAW_SEVERITIES:
+            raise ValueError(
+                f"Stage A dossier invalid fatal_flaw_severity {sev!r}; expected one of {sorted(VALID_FLAW_SEVERITIES)}."
+            )
+        champ = validated["champion_strength"].lower().replace(" ", "_")
+        if champ not in VALID_CHAMPION_STRENGTHS:
+            raise ValueError(
+                f"Stage A dossier invalid champion_strength {champ!r}; expected one of {sorted(VALID_CHAMPION_STRENGTHS)}."
+            )
+        validated["fatal_flaw_severity"] = sev
+        validated["champion_strength"] = champ
+
+    for list_key in ("key_strengths", "key_weaknesses_and_gaps"):
+        items = parsed.get(list_key)
+        if not isinstance(items, list) or not all(isinstance(x, str) and x.strip() for x in items):
+            raise ValueError(f"Stage A dossier field {list_key!r} must be a list of non-empty strings.")
+        validated[list_key] = [x.strip() for x in items]
+
+    return validated
+
 DOSSIER_V3_SYSTEM_PROMPT = """You are a rigorous, uncompromising Senior Area Chair writing a deep Forensic Technical Audit of a COMPLETE anonymized manuscript (and any attached blind-masked interior page images showing figures/tables) so it can be ranked head-to-head against peer submissions.
 
 CRITICAL RULES:
@@ -188,8 +249,9 @@ def extract_dossier(
     evaluator: BaseOfflineEvaluator,
     *,
     checkpoint: CheckpointStore | None = None,
-    prompt_version: str = "v2_forensic",
+    prompt_version: str = "v3_full_veto",
     image_paths: list[str | Path] | None = None,
+    strict: bool = True,
 ) -> TechnicalDossier:
     """Extract (or load from checkpoint) a Stage A Forensic Technical Dossier for one blind paper."""
     neutral_text = blind_text
@@ -246,29 +308,10 @@ def extract_dossier(
         sys_p = DOSSIER_V3_SYSTEM_PROMPT
         usr_p = DOSSIER_V3_USER_TEMPLATE.format(vision_note=vision_note, blind_text=neutral_text)
         max_tok = 2200
-        required_str = [
-            "research_area",
-            "novelty_and_delta_audit",
-            "methodology_and_soundness_audit",
-            "full_evaluation_and_visual_audit",
-            "writing_and_presentation_audit",
-            "fatal_flaw_severity",
-            "fatal_flaw_reason",
-            "champion_strength",
-            "champion_reason",
-        ]
     else:
         sys_p = DOSSIER_SYSTEM_PROMPT
         usr_p = DOSSIER_USER_TEMPLATE.format(blind_text=neutral_text)
         max_tok = 1600
-        required_str = [
-            "research_area",
-            "core_contribution_and_novelty_verdict",
-            "methodology_and_soundness_audit",
-            "empirical_strength_and_baseline_audit",
-            "writing_and_presentation_audit",
-            "overall_technical_severity",
-        ]
 
     if getattr(evaluator, "is_host_subagent", False):
         evaluator.queue_task(
@@ -308,13 +351,17 @@ def extract_dossier(
             evaluator.model,
             text_sha,
         )
-    parsed = resp.parsed or {}
-    for k in required_str:
-        if k not in parsed:
-            parsed[k] = ""
-    for k in ("key_strengths", "key_weaknesses_and_gaps"):
-        if k not in parsed or not isinstance(parsed[k], list):
-            parsed[k] = []
+    raw_parsed = resp.parsed or {}
+    if strict:
+        parsed = validate_dossier_payload(raw_parsed, prompt_version=prompt_version)
+    else:
+        parsed = dict(raw_parsed)
+        req_fields = _V3_REQUIRED_STR_FIELDS if prompt_version == "v3_full_veto" else _FORENSIC_REQUIRED_STR_FIELDS
+        for k in req_fields:
+            parsed.setdefault(k, "")
+        for k in ("key_strengths", "key_weaknesses_and_gaps"):
+            if not isinstance(parsed.get(k), list):
+                parsed[k] = []
 
     td = TechnicalDossier(
         paper_key=paper_key,

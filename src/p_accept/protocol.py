@@ -21,7 +21,6 @@ from p_accept.blind import RawPaper
 
 STANDARD_MIN_K = 10
 STANDARD_MIN_PERMUTATIONS = 3
-STANDARD_PIPELINE = "v2"
 STANDARD_REF_SELECTION = "topic_matched"
 MIN_PEER_PAGES = 4
 MIN_MEAN_TOPIC_SIMILARITY = 0.035
@@ -86,11 +85,6 @@ def validate_protocol_args(args: Any) -> list[str]:
         deviations.append(
             f"--permutations {m_val} < {STANDARD_MIN_PERMUTATIONS} (Standard Protocol requires at least {STANDARD_MIN_PERMUTATIONS} blind permutations)"
         )
-    pipeline = str(getattr(args, "pipeline", STANDARD_PIPELINE))
-    if pipeline != STANDARD_PIPELINE:
-        deviations.append(
-            f"--pipeline {pipeline} != '{STANDARD_PIPELINE}' (downgraded from v2 full-paper + vision + pairwise pipeline)"
-        )
     ref_sel = str(getattr(args, "ref_selection", STANDARD_REF_SELECTION))
     if ref_sel != STANDARD_REF_SELECTION:
         deviations.append(
@@ -104,8 +98,6 @@ def validate_protocol_args(args: Any) -> list[str]:
         deviations.append("--no-swap-pairwise enabled (bidirectional A/B+B/A swap de-biasing disabled)")
     if bool(getattr(args, "joint_dims", False)):
         deviations.append("--joint-dims enabled (independent KV-cached aspect forks disabled)")
-    if bool(getattr(args, "no_noise_scaling", False)):
-        deviations.append("--no-noise-scaling enabled (Arbuzov venue review-noise scaling disabled)")
     from p_accept.sanity import validate_model_gate
 
     explicit_models = [
@@ -283,7 +275,6 @@ def build_protocol_receipt(
     override_reason: str | None,
     k_refs: int,
     permutations: int,
-    pipeline: str,
     ref_selection: str,
     ref_source: str,
     ref_year: int | None,
@@ -291,7 +282,6 @@ def build_protocol_receipt(
     independent_dims: bool,
     pairwise: bool,
     bidirectional_pairwise: bool,
-    noise_scaling: bool,
     blinding_audit_passed: bool,
     pool_audit: PoolAuditResult | None = None,
     offline_isolation_mode: str = "hard_sandbox",
@@ -331,7 +321,6 @@ def build_protocol_receipt(
         "deviations": all_devs,
         "k_refs": int(k_refs),
         "permutations": int(permutations),
-        "pipeline": pipeline,
         "ref_selection": ref_selection,
         "ref_source": ref_source,
         "ref_year": ref_year,
@@ -339,7 +328,6 @@ def build_protocol_receipt(
         "independent_dims": bool(independent_dims),
         "pairwise": bool(pairwise),
         "bidirectional_pairwise": bool(bidirectional_pairwise),
-        "noise_scaling": bool(noise_scaling),
         "blinding_audit_passed": bool(blinding_audit_passed),
         "offline_isolated": True,
         "offline_isolation_mode": offline_isolation_mode,

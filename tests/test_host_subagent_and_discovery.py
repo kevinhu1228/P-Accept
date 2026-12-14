@@ -294,8 +294,8 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
     assert payload["ranking"]["model"] == "host-subagent:gemini-4-hydrogen"
     assert payload["oral_comparison"]["status"] == "scored"
     assert payload["oral_comparison"]["accepted_score"] > 0.50
-    # Stage 2 applies the forward-year offset times STAGE2_RECENCY_MULTIPLIER (-0.45 * 1.75)
-    assert payload["oral_comparison"]["recency_logit_offset"] == pytest.approx(-0.7875)
+    assert payload["oral_comparison"]["accepted_score"] == pytest.approx(payload["oral_comparison"]["overall_percentile"])
+    assert "recency_logit_offset" not in payload["oral_comparison"]
     assert payload["calibration"]["positioning"]["tier_key"] == "strong_accept"
 
     md_text = out_pdf.with_suffix(".md").read_text(encoding="utf-8")

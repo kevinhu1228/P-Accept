@@ -14,7 +14,6 @@ Stage 1's headline P(Accept) (Oracle Consensus Merit) or Positioning Verdict.
 from __future__ import annotations
 
 import hashlib
-import math
 from pathlib import Path
 import re
 from typing import Any
@@ -39,7 +38,6 @@ from p_accept.protocol import PoolAuditResult, _paper_content_hash, audit_refere
 ORAL_K = 10
 AWARD_QUOTA = 3
 AWARD_ONLY_VENUE_QUOTA = 10
-STAGE2_RECENCY_MULTIPLIER = 1.75
 AWARD_TIERS = frozenset({"award"})
 ORAL_ONLY_TIERS = frozenset({"oral"})
 ORAL_TIERS = frozenset({"oral", "award"})
@@ -67,7 +65,7 @@ SISTER_VENUES: dict[str, tuple[str, ...]] = {
 
 
 def eligible(positioning: dict[str, Any]) -> bool:
-    """Use Stage 1's final veto-aware positioning tier, never rounded percentages."""
+    """Use Stage 1's positioning tier, never rounded percentages."""
     return str(positioning.get("tier_key") or "").lower() in {"accept", "strong_accept"}
 
 
@@ -77,27 +75,6 @@ def ordinal(n: int) -> str:
     if 11 <= (v % 100) <= 13:
         return f"{v}th"
     return f"{v}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(v % 10, 'th') }"
-
-
-def recency_adjusted_score(
-    raw_percentile: float,
-    recency_logit_offset: float = 0.0,
-    *,
-    stage2_multiplier: float = STAGE2_RECENCY_MULTIPLIER,
-) -> float:
-    """Apply a stronger prior-year recency-drift logit penalty to Stage 2's raw top-tier percentile.
-
-    Top-tier acceptance bars inflate faster year-over-year than the venue median, so Stage 2 scales
-    Stage 1's prior-year recency offset by `stage2_multiplier` (default 1.75x: -0.45 -> -0.79).
-    When `recency_logit_offset == 0.0` (same-year pools), no penalty is applied.
-    """
-    p = max(0.0, min(1.0, float(raw_percentile)))
-    off = float(recency_logit_offset or 0.0) * float(stage2_multiplier)
-    if abs(off) < 1e-9:
-        return p
-    p_clip = max(0.02, min(0.98, p))
-    z = math.log(p_clip / (1.0 - p_clip)) + off
-    return 1.0 / (1.0 + math.exp(-z))
 
 
 def cohort_tier_summary(tiers: list[str]) -> tuple[str, str, str]:
