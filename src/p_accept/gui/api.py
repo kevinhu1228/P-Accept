@@ -190,6 +190,9 @@ def _handle_peers_search(handler: Any, ctx: Any) -> None:
     rec = ctx.files.get_record(_validate_id(candidate_id.strip(), "candidate_id"))
     year = body.get("year")
     ref_year = body.get("ref_year")
+    ref_venue = body.get("ref_venue")
+    if ref_venue is not None and not isinstance(ref_venue, str):
+        raise GuiError(400, "INVALID_FIELD", "ref_venue must be a string", field="ref_venue")
     top = body.get("top", 15)
     oral_only = body.get("oral_only", False)
     if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
@@ -205,6 +208,7 @@ def _handle_peers_search(handler: Any, ctx: Any) -> None:
         venue=venue.strip(),
         year=year,
         ref_year=ref_year,
+        ref_venue=ref_venue,
         top=top,
         oral_only=oral_only,
     )

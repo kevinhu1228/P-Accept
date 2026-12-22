@@ -106,6 +106,9 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
     venue = str(payload.get("venue") or "Venue")
     year = payload.get("year")
     venue_label = f"{venue} {year}" if year else venue
+    peer_label = payload.get("ref_venue") or venue
+    if payload.get("ref_year") and payload.get("ref_venue"):
+        peer_label = f"{peer_label} {payload['ref_year']}"
     pi_v = float(cal.get("venue_accept_rate", 0.25))
 
     vn = payload.get("venue_noise_info") or {}
@@ -181,6 +184,7 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
         "venue": venue,
         "year": year,
         "venue_label": venue_label,
+        "peer_label": peer_label,
         "model": model_name,
         "pi_v": pi_v,
         "p_main": p_main,
@@ -769,6 +773,7 @@ def _oral_stage2_html(
     refs = oral.get("references") or []
     k_refs = int(oral.get("k_refs") or len(refs) or 10)
     ref_year = oral.get("ref_year")
+    venue = oral.get("ref_venue") or venue
     venue_ref = f"{venue} {ref_year}" if ref_year else venue
 
     pw = oral.get("pairwise") or {}
@@ -1031,10 +1036,6 @@ def _render_mini_margin_svg(margin: float, outcome: str, *, scale: float = 3.0) 
 
 
 def _comparison_note(payload: dict[str, Any], zh: bool) -> str:
-    option = payload.get("comparison_option")
-    if option and not option.get("requested"):
-        return ("可选独立对比 ICLR 2027（额外用量） · --compare-iclr-2027" if zh else
-                "Optional ICLR 2027 benchmark (extra usage) · --compare-iclr-2027")
     if payload.get("provisional_top"):
         return ("ICLR 2027 全满分论文仅作暂定参照，正式奖项和口头报告名单待公布。" if zh else
                 "ICLR 2027 · Unanimous 4/4 reviews serve as provisional Best Paper / Oral proxies only.")
@@ -1143,17 +1144,17 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         base_sum = _ZH_TIER_SUMMARIES.get(tier_idx, str(pos.get("summary", "")))
         s2_gate = f"{pos['stage2_gate_note_zh']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note_zh")) else ""
         card_summary = (
-            f"{base_sum}与 {vm['k_refs']} 篇 {vm['venue']} 录用论文匿名对比后，"
+            f"{base_sum}与 {vm['k_refs']} 篇 {vm['peer_label']} 录用论文匿名对比后，"
             f"本稿综合排名第 {vm['overall_rank']:.1f}/{n_total} 位"
-            f"（约为该会议 {pi_pct:.1f}% 历史录用率的 {lift:.2f} 倍）。{pw_clause}{s2_gate}{veto_cap_note(pos, lang='zh')}"
+            f"（约为{vm['venue']} {pi_pct:.1f}% 历史录用率的 {lift:.2f} 倍）。{pw_clause}{s2_gate}{veto_cap_note(pos, lang='zh')}"
         )
     else:
         s2_gate = f" {pos['stage2_gate_note']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note")) else ""
         veto_note = f" {veto_cap_note(pos)}" if pos.get("veto_capped") else ""
         card_summary = (
             f"{pos.get('summary', '')} "
-            f"Evaluated blindly against {vm['k_refs']} accepted {vm['venue']} papers, this manuscript ranks "
-            f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the venue's {pi_pct:.1f}% acceptance rate).{pw_clause}{s2_gate}{veto_note}"
+            f"Evaluated blindly against {vm['k_refs']} accepted {vm['peer_label']} papers, this manuscript ranks "
+            f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the {vm['venue']} {pi_pct:.1f}% acceptance rate).{pw_clause}{s2_gate}{veto_note}"
         )
     s2_status = "" if is_page_limit_reject else (oral_summary(vm["oral"], lang=lang_code) if vm["oral"].get("status") != "scored" else "")
     if s2_status:
@@ -1400,7 +1401,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "champ_h": "支持理由",
             "flaw_h": "核心拒稿风险",
             "fb_note": (
-                f"说明：“录用概率”估计论文通过 {vm['venue']} 共识质量门槛的概率（基于该会议 {pi_pct:.1f}% 历史录用率校准）；"
+                f"说明：“录用概率”估计论文通过 {vm['venue']} 共识质量门槛的概率（基于{vm['venue']} {pi_pct:.1f}% 历史录用率校准）；"
                 f"“单次抽签概率”则包含人工审稿人随机分配带来的单次投稿波动。所有作者、单位与会议标识均在离线打分前自动脱敏清除。"
             ),
         }
@@ -2211,7 +2212,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
             s2_status = oral_summary(vm["oral"])
             if s2_status:
                 s2_status = f" Stage 2 {s2_status}." if vm["oral"].get("status") == "scored" else f" {s2_status}"
-            summary_txt = f"{pos['summary']} Ranked #{vm['overall_rank']:.1f} of {vm['k_refs']+1} against accepted {vm['venue']} papers ({pos['lift_vs_prior']:.2f}x the {vm['pi_v']*100:.1f}% venue rate).{s2_gate}{veto_note}{s2_status}"
+            summary_txt = f"{pos['summary']} Ranked #{vm['overall_rank']:.1f} of {vm['k_refs']+1} against accepted {vm['peer_label']} papers ({pos['lift_vs_prior']:.2f}x the {vm['pi_v']*100:.1f}% venue rate).{s2_gate}{veto_note}{s2_status}"
         summary = textwrap.fill(summary_txt, width=84)
         summary_fs, summary_ls = 10, 1.45
         if summary.count("\n") > 4:  # cap and Stage 2 notes: smaller type keeps the summary inside the card frame

@@ -105,9 +105,19 @@ def min_pages_for_venue(venue: str) -> int:
     return 7 if normalize_venue_name(venue) in _FULL_LENGTH_VENUES else 5
 
 
-def offers_iclr_comparison(venue: str, year: int | None) -> bool:
-    """Limit the optional same-year comparison to ICML 2027 submissions."""
-    return year == 2027 and normalize_venue_name(venue) == "ICML"
+def reference_pool_choice(
+    venue: str, year: int | None, ref_venue: str | None, ref_year: int | None,
+) -> tuple[str, int | None]:
+    """Resolve the ICML 2027 choice without changing the target venue or its prior."""
+    if not ref_venue:
+        return venue, ref_year
+    ref = normalize_venue_name(ref_venue)
+    if normalize_venue_name(venue) != "ICML" or year != 2027 or ref not in {"ICML", "ICLR"}:
+        raise ValueError("--ref-venue is only available for ICML 2027. Choose ICML 2026 or ICLR 2027.")
+    expected = 2027 if ref == "ICLR" else 2026
+    if ref_year is not None and ref_year != expected:
+        raise ValueError(f"--ref-venue {ref} requires --ref-year {expected} for ICML 2027.")
+    return ref, expected
 
 
 def resolve_preset(

@@ -29,7 +29,7 @@ from p_accept.evaluators.discovery import (
 from p_accept.gui.contracts import GuiError
 from p_accept.gui.files import FileRegistry
 from p_accept.oral import search_oral_peers
-from p_accept.presets import _presets_dir, list_presets, normalize_venue_name, search_preset_peers
+from p_accept.presets import _presets_dir, list_presets, normalize_venue_name, reference_pool_choice, search_preset_peers
 from p_accept.resources import bundled_path
 from p_accept.sanity import classify_evaluator_model
 
@@ -288,18 +288,23 @@ class CatalogService:
         venue: str,
         year: int | None = None,
         ref_year: int | None = None,
+        ref_venue: str | None = None,
         top: int = 15,
         oral_only: bool = False,
     ) -> dict[str, Any]:
         """Run 0-token local TF-IDF peer search against bundled accepted-paper catalogs."""
         if not candidate_path.is_file():
             raise GuiError(404, "FILE_NOT_FOUND", f"Candidate not found: {candidate_path.name}")
+        try:
+            ref_venue, ref_year = reference_pool_choice(venue, year, ref_venue, ref_year)
+        except ValueError as exc:
+            raise GuiError(400, "INVALID_FIELD", str(exc), field="ref_venue") from exc
         clamped_top = max(1, min(50, int(top)))
         candidate = _load_candidate_paper(candidate_path)
         if oral_only:
             preset, matches, _ = search_oral_peers(
                 candidate,
-                venue,
+                ref_venue,
                 target_year=year,
                 ref_year=ref_year,
                 top_k=clamped_top,
@@ -313,7 +318,7 @@ class CatalogService:
                 query_text = abstract or candidate.raw_text
             preset, matches = search_preset_peers(
                 query_text,
-                venue,
+                ref_venue,
                 target_year=year,
                 ref_year=ref_year,
                 top_k=clamped_top,

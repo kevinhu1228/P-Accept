@@ -73,8 +73,6 @@ class JobManager:
                     )
             job_id = f"job_{secrets.token_hex(6)}"
             job_paths = _make_job_paths(self._jobs_root / job_id)
-            if req.compare_iclr_2027:
-                job_paths["comparison_json"] = job_paths["job_dir"] / "report_iclr2027.json"
             now_iso = _utc_now()
             eval_args = build_evaluate_argv(req, files=self._files, job_paths=job_paths)
             job: dict[str, Any] = {
@@ -97,7 +95,6 @@ class JobManager:
                 "error": None,
                 "handoff": None,
                 "report_id": None,
-                "comparison_report_id": None,
                 "artifacts": {},
                 "montage_ids": [],
                 "saw_sidecar": False,
@@ -267,10 +264,10 @@ class JobManager:
             watcher = self._watchers.get(job_id)
 
         if rc == 0:
-            if paths["report_json"].is_file() and ("comparison_json" not in paths or paths["comparison_json"].is_file()):
+            if paths["report_json"].is_file():
                 self._finalize_from_report(job_id, paths["report_json"])
             else:
-                self._mark_failed(job_id, "CLI exited 0 without writing all requested reports.")
+                self._mark_failed(job_id, "CLI exited 0 but report.json was not written.")
             if watcher is not None:
                 watcher.stop()
             return
@@ -302,16 +299,10 @@ class JobManager:
         if watcher is not None:
             watcher.stop()
 
-    def _load_job_report(self, path: Path) -> dict[str, Any]:
-        record = self._files.register_path(path, role="report_json")
-        return self._reports.load_report(record["id"])
-
     def _finalize_from_report(self, job_id: str, report_json: Path) -> None:
-        with self._lock:
-            paths = self._jobs[job_id]["paths"]
         try:
-            loaded = self._load_job_report(report_json)
-            comparison = self._load_job_report(paths["comparison_json"]) if "comparison_json" in paths else None
+            json_rec = self._files.register_path(report_json, role="report_json")
+            loaded = self._reports.load_report(json_rec["id"])
         except GuiError as exc:
             self._mark_failed(job_id, f"Failed to load finished report: {exc.message}")
             return
@@ -322,7 +313,6 @@ class JobManager:
             job["state"] = "succeeded"
             job["finished_at"] = _utc_now()
             job["report_id"] = loaded["report_id"]
-            job["comparison_report_id"] = comparison["report_id"] if comparison else None
             job["artifacts"] = dict(loaded["artifacts"])
             for entry in job["stages"].values():
                 if entry["state"] in {"pending", "running"}:
@@ -343,15 +333,6 @@ class JobManager:
             job = self._jobs.get(job_id)
             if job is None or job["state"] == "cancelled":
                 return
-            # Preserve the ICML report if only the optional second run failed.
-            paths = job["paths"]
-            if "comparison_json" in paths and paths["report_json"].is_file():
-                try:
-                    primary = self._load_job_report(paths["report_json"])
-                    job["report_id"] = primary["report_id"]
-                    job["artifacts"] = dict(primary["artifacts"])
-                except GuiError:
-                    pass
             job["state"] = "failed"
             job["finished_at"] = _utc_now()
             job["error"] = {"code": code, "message": message}
@@ -401,7 +382,6 @@ def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
         "error": dict(job["error"]) if job["error"] else None,
         "handoff": dict(job["handoff"]) if job["handoff"] else None,
         "report_id": job["report_id"],
-        "comparison_report_id": job.get("comparison_report_id"),
         "artifacts": dict(job["artifacts"]),
         "montage_ids": list(job["montage_ids"]),
     }

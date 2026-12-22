@@ -87,17 +87,13 @@ The active `v4_1` calibrators (`references/calibration_weights_v41_lw.json` Core
 
 ### Step 1 — Assemble the prior-year reference pool
 
-**For ICML 2027 drafts**, recommend an optional, independent ICLR 2027 benchmark.
-Explain that this takes another evaluation and can use additional quota.
-Only include `--compare-iclr-2027` when the user chooses the extra run.
-Otherwise continue with ICML alone. Preserve the ICML reference set,
-calibration and report. Deliver both reports separately when requested.
-
-The optional report uses ICLR 2027 as both target and reference year, with
-the same-year recency adjustment. Its files end in `_iclr2027`. Supply
-`--iclr-2027-refs-dir PATH` for separate local ICLR PDFs (top peers in
-`PATH/oral/`), or let the CLI retrieve ICLR PDFs. A normal
-`--venue ICLR --year 2027` evaluation still uses 2026 peers by default.
+**For ICML 2027 drafts**, offer one choice of peer pool. Default to **ICML 2026**.
+Recommend **ICLR 2027** as a newer alternative. Only if selected, add
+`--ref-venue ICLR` to `search-peers` and `evaluate`. Keep `--venue ICML --year 2027`
+for the prior, reviewer noise and page limit. Run once and deliver one ICML report.
+Both stages use the chosen pool. ICLR 2027 peers use the same-year adjustment.
+For local PDFs use `--refs-dir PATH` and `PATH/oral/` from that pool. Ordinary
+ICLR 2027 evaluations still use ICLR 2026 references by default.
 
 The December 2026 ICLR 2027 catalog has 10,876 confirmed accepts.
 For this reference year, Stage 2 uses only the 39 `provisional_top` papers

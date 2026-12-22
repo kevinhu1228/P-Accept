@@ -273,7 +273,8 @@ def format_report_markdown(
             )
 
     ref_year = (protocol_audit or {}).get("ref_year")
-    peer_year = f"{ref_year} " if ref_year else ""
+    ref_venue = (protocol_audit or {}).get("ref_venue") or venue
+    peer_label = f"{ref_venue} {ref_year}" if ref_year and (protocol_audit or {}).get("ref_venue") else ref_venue
     iso_mode = (protocol_audit or {}).get("offline_isolation_mode", "hard_sandbox")
     iso_note = (
         "Host subagent isolated mode (fresh prompt-isolated subagents; no web search)"
@@ -312,7 +313,7 @@ def format_report_markdown(
             "| :--- | :--- | :--- |",
             *prob_rows,
             f"| **Positioning Tier** | **{tier_label}** (`{pos['llr_vs_prior']:+.2f}` log-odds lift) | Cutoffs at {venue}: Rej `<{cutoffs['borderline_reject']*100:.1f}%` · B-Rej `<{cutoffs['borderline_accept']*100:.1f}%` · B-Acc `<{cutoffs['accept']*100:.1f}%` · Acc `<{cutoffs['strong_accept']*100:.1f}%` · Strong `≥{cutoffs['strong_accept']*100:.1f}%`{strong_req_note} |",
-            f"| **Target Venue** | **{venue}** ($\\pi_v = {pi_v*100:.1f}\\%${noise_note}) | Benchmarked against $K = {rank_res.k_refs}$ {peer_year}accepted peers ($M = {rank_res.n_permutations}$ permutations) |",
+            f"| **Target Venue** | **{venue}** ($\\pi_v = {pi_v*100:.1f}\\%${noise_note}) | Benchmarked against $K = {rank_res.k_refs}$ accepted {peer_label} peers ($M = {rank_res.n_permutations}$ permutations) |",
             f"| **Offline Evaluator** | {model_label} | {iso_note} |",
         ]
     )
@@ -392,7 +393,7 @@ def format_report_markdown(
             "",
             "---",
             "",
-            f"## Dimension Standing vs. {rank_res.k_refs} Accepted {venue} Peers",
+            f"## Dimension Standing vs. {rank_res.k_refs} Accepted {peer_label} Peers",
             "",
             "| Dimension | Peer Percentile | Visual Standing | Mean Rank (of " + str(rank_res.k_refs + 1) + ") | Assessment |",
             "| :--- | :---: | :--- | :---: | :--- |",
@@ -495,7 +496,7 @@ def format_report_markdown(
                 "",
                 "---",
                 "",
-                f"## Stage 2: Standing Among {oral_k} Top-Tier {venue} {cohort_lbl} Peers",
+                f"## Stage 2: Standing Among {oral_k} Top-Tier {peer_label} {cohort_lbl} Peers",
                 "",
                 f"> **Summary:** {oral_summary(oral_comparison)} *(Stage 1 $P(\\text{{Accept}})$ is untouched — Stage 2 evaluates relative standing within accepted papers.)*",
                 "",

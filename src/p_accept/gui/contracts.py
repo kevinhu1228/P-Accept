@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from p_accept.presets import offers_iclr_comparison
+from p_accept.presets import reference_pool_choice
 from p_accept.protocol import TOKEN_MODES
 
 _REF_SELECTIONS = ("topic_matched", "random")
@@ -160,7 +160,7 @@ class EvaluationRequest:
     use_cache: bool = True
     allow_nonstandard_protocol: str | None = None
     allow_weak_model: str | None = None
-    compare_iclr_2027: bool = False
+    ref_venue: str | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "EvaluationRequest":
@@ -194,18 +194,22 @@ class EvaluationRequest:
 
         venue = _require_str(raw, "venue")
         year = _opt_int(raw, "year", (1990, 2100))
-        compare = _opt_bool(raw, "compare_iclr_2027", False)
-        if compare and not offers_iclr_comparison(venue, year):
-            raise GuiError(400, "INVALID_FIELD", "Comparison requires ICML 2027.", field="compare_iclr_2027")
+        ref_venue = _opt_str(raw, "ref_venue")
+        ref_year = _opt_int(raw, "ref_year", (1990, 2100))
+        if ref_venue:
+            try:
+                ref_venue, ref_year = reference_pool_choice(venue, year, ref_venue, ref_year)
+            except ValueError as exc:
+                raise GuiError(400, "INVALID_FIELD", str(exc), field="ref_venue") from exc
 
         return cls(
             candidate_id=_require_str(raw, "candidate_id"),
             venue=venue,
             year=year,
-            compare_iclr_2027=compare,
+            ref_venue=ref_venue,
             refs_id=_opt_str(raw, "refs_id"),
             oral_refs_id=_opt_str(raw, "oral_refs_id"),
-            ref_year=_opt_int(raw, "ref_year", (1990, 2100)),
+            ref_year=ref_year,
             ref_topic=_require_str(raw, "ref_topic", allow_empty=True) if "ref_topic" in raw else "",
             ref_selection=_choice(raw, "ref_selection", _REF_SELECTIONS, "topic_matched"),
             accept_rate=_opt_float(raw, "accept_rate", (0.0, 1.0), strict=True),

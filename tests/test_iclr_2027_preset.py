@@ -88,30 +88,68 @@ def test_provisional_stage2_never_borrows_other_tiers(monkeypatch, tmp_path):
     assert "provisional" in oral.format_basket_mix({cohort: 2})
 
 
-def test_icml_suggests_without_running_then_isolates_comparison(monkeypatch, tmp_path, capsys):
-    runs = []
-    monkeypatch.setattr(cli, "_evaluate_single_venue", lambda args: runs.append(args) or 0)
-    args = ["evaluate", "--candidate", "paper.pdf", "--venue", "icml", "--year", "2027",
-            "--refs-dir", "icml", "--oral-refs-dir", "local-oral", "--main-page-limit", "8",
-            "--accept-rate", "0.12", "--recency-offset", "-.3", "--out", str(tmp_path/"a.pdf")]
-    assert cli.main(args) == 0
-    assert len(runs) == 1 and "--compare-iclr-2027" in capsys.readouterr().out
-    assert cli.main(args + ["--compare-iclr-2027", "--iclr-2027-refs-dir", "iclr"]) == 0
-    assert len(runs) == 3
-    primary, secondary = runs[1:]
-    assert primary.venue == "icml" and primary.refs_dir == "icml" and primary.accept_rate == .12
-    assert secondary.venue == "ICLR" and secondary.ref_year == secondary.year == 2027
-    assert secondary.refs_dir == Path("iclr") and secondary.oral_refs_dir is None
-    assert secondary.main_page_limit is secondary.accept_rate is secondary.recency_offset is None
-    assert secondary.out == tmp_path/"a_iclr2027.pdf"
-    assert not secondary.compare_iclr_2027
-    assert cli.main(args + ["--compare-iclr-2027", "--iclr-2027-refs-dir", "icml"]) == 2
-    assert cli.main(args + ["--venue", "NeurIPS", "--compare-iclr-2027"]) == 2
-    assert cli.main(args + ["--year", "2026", "--compare-iclr-2027"]) == 2
-    assert len(runs) == 3
-    capsys.readouterr()
-    assert cli.main(args + ["--year", "2026"]) == 0
-    assert "--compare-iclr-2027" not in capsys.readouterr().out
+@pytest.mark.parametrize(("option", "source", "year"), [([], "ICML", 2026), (["--ref-venue", "ICLR"], "ICLR", 2027)])
+def test_one_icml_report_with_selected_peers(tmp_path, monkeypatch, option, source, year):
+    calls = []
+    def load(path):
+        calls.append(path)
+        return RawPaper("draft", "Short draft", "Abstract", metadata={"main_body_pages": 2})
+    monkeypatch.setattr(cli, "_load_candidate", load)
+    out = tmp_path / "report.pdf"
+    args = ["evaluate", "--candidate", "short.pdf", "--venue", "ICML", "--year", "2027",
+            "--out", str(out), "--no-pdf"]
+    assert cli.main(args + option) == 0
+    assert calls == [Path("short.pdf")]
+    assert {p.name for p in tmp_path.iterdir()} == {"report.json", "report.md"}
+    r = json.loads(out.with_suffix(".json").read_text())
+    assert (r["venue"], r["year"]) == ("ICML", 2027)
+    assert (r["ref_venue"], r["ref_year"]) == (source, year)
+    assert r["protocol_audit"]["ref_venue"] == source
+    assert r["protocol_audit"]["main_body_page_limit"] == cli.lookup_venue_page_limit("ICML", 2027)
+    pi, noise, reviewers = cli.lookup_venue_params("ICML", 2027)
+    assert r["calibration"]["venue_accept_rate"] == pi
+    assert r["venue_noise_info"] == {"noise_ratio_v": noise, "n_reviewers": reviewers}
+    assert f"{source} {year}" in out.with_suffix(".md").read_text()
+    if source == "ICLR":
+        assert r["provisional_top"]["official"] is False
+        assert "provisional Best Paper" in build_report_html(r)
+        assert "暂定参照" in build_report_html(r, lang="zh")
+    else:
+        assert "provisional_top" not in r
+
+
+def test_icml_search_uses_one_matching_preset(tmp_path, capsys):
+    draft = tmp_path / "draft.md"
+    draft.write_text("# A language model for visual learning")
+    base = ["search-peers", "--candidate", str(draft), "--venue", "ICML", "--year", "2027", "--json"]
+    for source, year in [("ICML", 2026), ("ICLR", 2027)]:
+        assert cli.main(base + ["--ref-venue", source]) == 0
+        preview = json.loads(capsys.readouterr().out)
+        assert (preview["preset"]["venue"], preview["preset"]["year"]) == (source, year)
+        assert preview["main_body_page_limit"] == cli.lookup_venue_page_limit("ICML", 2027)
+    assert cli.main(base + ["--ref-venue", "ICLR", "--ref-year", "2026"]) == 2
+    assert cli.main(base + ["--ref-venue", "ICLR", "--venue", "NeurIPS"]) == 2
+    assert cli.main(base + ["--ref-venue", "ICLR", "--year", "2026"]) == 2
+
+
+def test_comparison_keeps_local_paths_and_stage_two_source(tmp_path, monkeypatch):
+    args = cli.build_parser().parse_args(["evaluate", "--venue", "ICML", "--year", "2027", "--candidate", "d.pdf",
+        "--ref-venue", "ICLR", "--refs-dir", str(tmp_path), "--accept-rate", "0.11"])
+    args = cli._resolve_reference_args(args)
+    assert args.venue == "ICML" and args.accept_rate == .11 and Path(args.refs_dir) == tmp_path
+    sources = []
+    def check_peers(cand, refs, venue, year, **kwargs):
+        sources.append((venue, year, kwargs["directory"], kwargs["fetch"]))
+        return cli.PoolAuditResult(valid_refs=[], peer_audits=[], mean_topic_similarity=0, min_topic_similarity=0), PROVISIONAL_TOP
+    monkeypatch.setattr(cli, "oral_references", check_peers)
+    result = cli._run_stage2_oral_cohort(
+        args=args, cand=RawPaper("draft", "Draft", "Abstract"), cand_path=Path("d.pdf"),
+        stage1_refs=[], refs_dir=tmp_path, prior_yr=args.ref_year,
+        cal_pred={"positioning":{"tier_key":"accept", "label":"Accept"}, "p_accept":.8},
+        models_to_run=["host"], use_v2=True, prompt_ver="v4_1", max_chars=70000,
+        use_vision=True, use_indep=True, use_pairwise=True, use_bidir=True, workers=1, ckpt=None)
+    assert result["status"] == "unavailable"
+    assert sources == [("ICLR", 2027, tmp_path / "oral", False)]
 
 
 def test_comparison_filters_foreign_cached_papers_and_wrong_years():
@@ -125,57 +163,22 @@ def test_comparison_filters_foreign_cached_papers_and_wrong_years():
     assert candidate.metadata["tier"] == record["tier"]
 
 
-def test_unavailable_snapshot_preserves_primary(monkeypatch, tmp_path):
-    runs = []
-    monkeypatch.setattr(cli, "_evaluate_single_venue", lambda args: runs.append(args.venue) or 0)
+def test_unavailable_snapshot_stops_before_evaluation(monkeypatch):
     monkeypatch.setattr(cli, "resolve_preset", lambda *a, **kw: {"year": 2026})
-    status = cli.main(["evaluate", "--candidate", "draft.pdf", "--venue", "ICML", "--year", "2027",
-                       "--compare-iclr-2027", "--out", str(tmp_path / "report.pdf")])
-    assert status == 2 and runs == ["ICML"]
+    assert cli.main(["evaluate", "--candidate", "draft.pdf", "--venue", "ICML", "--year", "2027",
+                     "--ref-venue", "ICLR"]) == 2
 
 
-def test_comparison_does_not_start_while_primary_pending(monkeypatch):
-    def pending(args):
-        assert args.venue == "ICML"
-        return 3
-    monkeypatch.setattr(cli, "_evaluate_single_venue", pending)
-    assert cli.main(["evaluate", "--candidate", "draft.pdf", "--venue", "ICML", "--year", "2027", "--compare-iclr-2027"]) == 3
-
-
-def test_independent_reports_and_disclosure_without_model_calls(tmp_path, monkeypatch):
-    cand = RawPaper("draft", "A short draft", "Short abstract", metadata={"main_body_pages": 2})
-    monkeypatch.setattr(cli, "_load_candidate", lambda path: cand)
-    out = tmp_path/"result.pdf"
-    args = ["evaluate", "--candidate", "short.pdf", "--venue", "ICML", "--year", "2027",
-            "--out", str(out), "--no-pdf"]
-    assert cli.main(args) == 0
-    md = out.with_suffix(".md")
-    assert "--compare-iclr-2027" in md.read_text()
-    assert "--compare-iclr-2027" in build_report_html(json.loads(out.with_suffix(".json").read_text()))
-    assert cli.main(args + ["--compare-iclr-2027"]) == 0
-    main = json.loads(out.with_suffix(".json").read_text())
-    other = json.loads((tmp_path/"result_iclr2027.json").read_text())
-    assert main["venue"] == "ICML" and main["ref_year"] == 2026
-    assert main["comparison_option"]["requested"]
-    assert "provisional_top" not in main
-    assert other["venue"] == "ICLR" and other["ref_year"] == 2027
-    assert other["provisional_top"]["official"] is False
-    assert "temporary Best Paper" in (tmp_path/"result_iclr2027.md").read_text()
-    assert "provisional Best Paper" in build_report_html(other)
-    assert "暂定参照" in build_report_html(other, lang="zh")
-
-
-@pytest.mark.parametrize(("reply", "enabled"), [("", False), ("y", True)])
-def test_wizard_offers_a_default_off_icml_comparison(monkeypatch, reply, enabled):
-    answers = iter(["draft.pdf", "ICML", "2027", "a", "auto", "", "", reply])
+@pytest.mark.parametrize(("reply","source"), [("", "ICML"), ("2", "ICLR")])
+def test_wizard_selects_one_pool(monkeypatch, reply, source):
+    answers = iter(["draft.pdf", "ICML", "2027", reply, "a", "auto", "", ""])
     prompts = []
     def respond(prompt):
         prompts.append(prompt)
         return next(answers)
     monkeypatch.setattr("builtins.input", respond)
     calls = []
-    monkeypatch.setattr(cli, "_evaluate_single_venue", lambda ns: calls.append(ns) or 0)
+    monkeypatch.setattr(cli, "cmd_evaluate", lambda ns: calls.append(ns) or 0)
     assert cli.main(["wizard"]) == 0
-    assert "ICLR 2027" in prompts[-1] and "[y/N]" in prompts[-1]
-    assert calls[0].compare_iclr_2027 == enabled
-    assert len(calls) == 1 + int(enabled)
+    assert "ICLR 2027" in prompts[3] and "ICML 2026" in prompts[3]
+    assert len(calls) == 1 and calls[0].venue == "ICML" and calls[0].ref_venue == source

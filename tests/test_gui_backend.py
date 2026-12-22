@@ -693,46 +693,27 @@ def _wait_for_job_state(client: _GuiClient, job_id: str, targets: set[str], time
     raise AssertionError(f"Job {job_id} did not reach {targets}; last={last}")
 
 
-@pytest.mark.parametrize("second_exit", [0, 2])
-def test_icml_comparison_waits_for_both_reports(gui_env, monkeypatch, second_exit):
-    from p_accept.gui.runner import SubprocessRunner
-
+def test_icml_peer_selector_keeps_icml_calibration(gui_env):
     client = gui_env["client"]
     _, cfg = client.get_json("/api/config")
     req = {"candidate_id": cfg["prefill"]["candidate_id"], "venue": "ICML",
            "year": 2027, "model": "claude-cli:opus"}
+    status, baseline = client.post_json("/api/preflight-check", req)
+    assert status == 200
+    status, default_peers = client.post_json("/api/peers/search", req)
+    assert status == 200 and default_peers["preset"]["key"] == "icml_2026"
+    req["ref_venue"] = "ICLR"
     status, preview = client.post_json("/api/preflight-check", req)
-    assert status == 200 and "--compare-iclr-2027" not in preview["cli_preview"]
-    req["compare_iclr_2027"] = True
-    assert client.post_json("/api/preflight-check", {**req, "year": 2026})[0] == 400
-    assert client.post_json("/api/preflight-check", {**req, "venue": "ICLR"})[0] == 400
-    status, preview = client.post_json("/api/preflight-check", req)
-    assert status == 200 and "--compare-iclr-2027" in preview["cli_preview"]
-
-    runners = []
-    monkeypatch.setattr(SubprocessRunner, "start", lambda self: runners.append(self))
-    status, created = client.post_json("/api/jobs", req)
-    assert status == 202
-    runner, = runners
-    assert "--compare-iclr-2027" in runner._cmd
-    job_id = created["job_id"]
-    report = Path(runner._cmd[runner._cmd.index("--out") + 1]).with_suffix(".json")
-    report.write_text(json.dumps({"venue": "ICML", "calibration": {"p_accept": 0.25}}))
-    gui_env["ctx"].jobs._watchers[job_id].poll_once()
-    assert client.get_json(f"/api/jobs/{job_id}")[1]["state"] == "running"
-    if second_exit == 0:
-        report.with_name("report_iclr2027.json").write_text(
-            json.dumps({"venue": "ICLR", "calibration": {"p_accept": 0.5}}))
-    runner._on_exit(second_exit, "Comparison could not fetch peers" if second_exit else "")
-    result = client.get_json(f"/api/jobs/{job_id}")[1]
-    assert result["state"] == ("failed" if second_exit else "succeeded")
-    primary = client.get_json(f"/api/reports/{result['report_id']}")[1]
-    assert primary["payload"]["venue"] == "ICML"
-    if second_exit:
-        assert result["comparison_report_id"] is None
-    else:
-        comparison = client.get_json(f"/api/reports/{result['comparison_report_id']}")[1]
-        assert comparison["payload"]["venue"] == "ICLR"
+    assert status == 200 and preview["venue_info"] == baseline["venue_info"]
+    argv = preview["cli_preview"]
+    assert argv[argv.index("--ref-venue") + 1] == "ICLR"
+    assert argv[argv.index("--ref-year") + 1] == "2027"
+    status, peers = client.post_json("/api/peers/search", req)
+    assert status == 200
+    assert peers["preset"]["key"] == "iclr_2027"
+    assert peers["main_body_page_limit"] == baseline["venue_info"]["main_body_page_limit"]
+    assert client.post_json("/api/preflight-check", {**req, "ref_year": 2026})[0] == 400
+    assert client.post_json("/api/peers/search", {**req, "year": 2026})[0] == 400
 
 
 def test_job_subprocess_sse_replay_and_cancel(gui_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

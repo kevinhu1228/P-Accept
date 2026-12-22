@@ -150,15 +150,15 @@ Kinetix 在创新性上排第 2，实验排名则接近第 5。[评审速览](fi
 3. **多轮比较与质疑。** 审稿人按不同顺序阅读并排名，选取部分论文交换顺序做两两比较，再查找能够证实或排除重大质疑的证据。
 4. **估算录用概率。** 程序结合比较结果、历史评审数据和目标会议录用率给出估计值，报告中也会提供不确定性区间。
 
-### 将 ICML 2027 稿件与 ICLR 2027 论文对比
+### 为 ICML 2027 选择参照论文集
 
-评估 ICML 2027 稿件时，图形界面和命令行向导会推荐一项可选的独立对比。命令行用户可运行
+评估 ICML 2027 稿件时，默认使用 **ICML 2026** 录用论文。如需更新的参照论文，可在图形界面或向导中选择 **ICLR 2027**，也可在 `evaluate` 或 `search-peers` 命令中添加 `--ref-venue ICLR`。
 
 ```bash
-p-accept evaluate --candidate ./draft.pdf --venue ICML --year 2027 --compare-iclr-2027 --out ./review.pdf
+p-accept evaluate --candidate ./draft.pdf --venue ICML --year 2027 --ref-venue ICLR --out ./review.pdf
 ```
 
-程序先保存 ICML 报告，再以 ICLR 2027 录用论文为参照单独评估，生成 `review_iclr2027.pdf` 及对应的 Markdown 和 JSON 文件。第二次评估会额外消耗额度。可用 `--iclr-2027-refs-dir PATH` 指定独立的本地 PDF 目录，并将高分参照论文放在 `PATH/oral/` 下。本地论文需有匹配目录的标题或来源记录。自动下载仅限 ICLR 2027 目录内的论文。常规 ICLR 2027 评估仍默认使用 2026 年的参照论文。
+每次评估只使用一组参照论文，生成一份 ICML 报告。录用率先验、审稿噪声和页数限制均沿用 ICML 2027 的设置。选择 ICLR 2027 时使用同年校正。可用 `--refs-dir PATH` 指定本地 PDF 目录，并将高分参照论文放在 `PATH/oral/` 下。ICLR 选项按标题或来源记录匹配录用论文目录。常规 ICLR 2027 评估仍默认使用 ICLR 2026 的参照论文。
 
 [ICLR 2027 目录](DATA_SOURCES.md#iclr-2027) 收录了 10,876 篇已确认录用的论文。其中 39 篇获得全体审稿人满分（4/4），在官方名单公布前，暂用作第二阶段的**最佳论文及口头报告参照组**。可用 `p-accept search-peers --candidate ./draft.pdf --venue ICLR --ref-year 2027 --oral-only` 在本地预览。
 
