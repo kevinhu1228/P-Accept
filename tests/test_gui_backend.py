@@ -384,9 +384,9 @@ def test_catalog_config_presets_models_examples_benchmarks(gui_env: dict[str, An
 
     status, presets = client.get_json("/api/presets")
     assert status == 200
-    assert presets["total_conferences"] == 36
-    assert presets["total_papers"] == 55787
-    assert len(presets["presets"]) == 36
+    assert presets["total_conferences"] == 37
+    assert presets["total_papers"] == 66663
+    assert len(presets["presets"]) == 37
 
     status, iclr = client.get_json("/api/presets?venue=ICLR")
     assert status == 200
@@ -693,6 +693,48 @@ def _wait_for_job_state(client: _GuiClient, job_id: str, targets: set[str], time
     raise AssertionError(f"Job {job_id} did not reach {targets}; last={last}")
 
 
+@pytest.mark.parametrize("second_exit", [0, 2])
+def test_icml_comparison_waits_for_both_reports(gui_env, monkeypatch, second_exit):
+    from p_accept.gui.runner import SubprocessRunner
+
+    client = gui_env["client"]
+    _, cfg = client.get_json("/api/config")
+    req = {"candidate_id": cfg["prefill"]["candidate_id"], "venue": "ICML",
+           "year": 2027, "model": "claude-cli:opus"}
+    status, preview = client.post_json("/api/preflight-check", req)
+    assert status == 200 and "--compare-iclr-2027" not in preview["cli_preview"]
+    req["compare_iclr_2027"] = True
+    assert client.post_json("/api/preflight-check", {**req, "year": 2026})[0] == 400
+    assert client.post_json("/api/preflight-check", {**req, "venue": "ICLR"})[0] == 400
+    status, preview = client.post_json("/api/preflight-check", req)
+    assert status == 200 and "--compare-iclr-2027" in preview["cli_preview"]
+
+    runners = []
+    monkeypatch.setattr(SubprocessRunner, "start", lambda self: runners.append(self))
+    status, created = client.post_json("/api/jobs", req)
+    assert status == 202
+    runner, = runners
+    assert "--compare-iclr-2027" in runner._cmd
+    job_id = created["job_id"]
+    report = Path(runner._cmd[runner._cmd.index("--out") + 1]).with_suffix(".json")
+    report.write_text(json.dumps({"venue": "ICML", "calibration": {"p_accept": 0.25}}))
+    gui_env["ctx"].jobs._watchers[job_id].poll_once()
+    assert client.get_json(f"/api/jobs/{job_id}")[1]["state"] == "running"
+    if second_exit == 0:
+        report.with_name("report_iclr2027.json").write_text(
+            json.dumps({"venue": "ICLR", "calibration": {"p_accept": 0.5}}))
+    runner._on_exit(second_exit, "Comparison could not fetch peers" if second_exit else "")
+    result = client.get_json(f"/api/jobs/{job_id}")[1]
+    assert result["state"] == ("failed" if second_exit else "succeeded")
+    primary = client.get_json(f"/api/reports/{result['report_id']}")[1]
+    assert primary["payload"]["venue"] == "ICML"
+    if second_exit:
+        assert result["comparison_report_id"] is None
+    else:
+        comparison = client.get_json(f"/api/reports/{result['comparison_report_id']}")[1]
+        assert comparison["payload"]["venue"] == "ICLR"
+
+
 def test_job_subprocess_sse_replay_and_cancel(gui_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     client: _GuiClient = gui_env["client"]
     tmp_path: Path = gui_env["tmp_path"]
@@ -950,9 +992,9 @@ def test_catalog_iclr2027_telemetry_and_get_session_reload(gui_env: dict[str, An
     assert iclr_list, f"ICLR missing from venues: {presets['venues'][:3]}"
     iclr = iclr_list[0]
     by_2027 = iclr.get("by_year", {}).get("2027") or iclr
-    assert abs(float(by_2027["accept_rate"]) - 0.28) < 0.005
+    assert float(by_2027["accept_rate"]) == round(10876 / 42762, 4)
     assert abs(float(by_2027["noise_ratio_v"]) - 4.21) < 0.02
-    assert abs(float(by_2027["n_reviewers"]) - 3.09) < 0.02
+    assert float(by_2027["n_reviewers"]) == 3.10
     assert abs(float(by_2027["arbuzov_gamma"]) - 0.84) < 0.02
 
     # Peer preview returns actionable source URLs (not blank/dashes)

@@ -71,6 +71,11 @@ const DICT = {
 
     secVenue: "Target Venue & Prior Calibration",
     labelVenue: "Venue",
+    compareIclr2027: "Also compare with ICLR 2027. This fetches a separate peer set and uses additional quota.",
+    showIcmlReport: "View ICML 2027 report",
+    showIclrReport: "View ICLR 2027 report",
+    iclrComparisonFailed: "The ICLR comparison failed. Your ICML report is available below.",
+    provisionalIclr: "ICLR 2027 uses unanimous 4/4 papers as temporary top references pending official designations.",
     labelCustomVenue: "Custom venue name",
     labelYear: "Submission year",
     labelRefYear: "Reference year",
@@ -87,7 +92,7 @@ const DICT = {
     handoffFileLabel: "Handoff file",
     handoffTasksLabel: "Tasks",
     sourcePreset: "Preset",
-    labelVenuesCount: "venues",
+    labelVenuesCount: "venue-years",
     labelPapersCount: "papers",
 
     secRefs: "Reference Peer Pool",
@@ -352,6 +357,11 @@ const DICT = {
 
     secVenue: "目标会议与先验校准",
     labelVenue: "目标会议",
+    compareIclr2027: "同时与 ICLR 2027 对比。此项会单独获取参照论文，并消耗额外额度。",
+    showIcmlReport: "查看 ICML 2027 报告",
+    showIclrReport: "查看 ICLR 2027 报告",
+    iclrComparisonFailed: "ICLR 对比未完成。下方仍可查看 ICML 报告。",
+    provisionalIclr: "在官方名单公布前，ICLR 2027 暂用全体审稿人均打满分（4/4）的论文作为高分参照。",
     labelCustomVenue: "自定义会议名称",
     labelYear: "投稿年份",
     labelRefYear: "同域参考年份",
@@ -368,7 +378,7 @@ const DICT = {
     handoffFileLabel: "交接文件",
     handoffTasksLabel: "任务进度",
     sourcePreset: "预设",
-    labelVenuesCount: "会议",
+    labelVenuesCount: "届会议",
     labelPapersCount: "论文",
 
     secRefs: "同域参考论文池",

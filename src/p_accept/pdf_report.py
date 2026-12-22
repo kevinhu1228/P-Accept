@@ -228,11 +228,11 @@ _ZH_TIER_LABELS = {
 }
 
 _ZH_TIER_SUMMARIES = {
-    0: "与往年录用论文存在明显差距，建议进行较大幅度的技术或实验重构后再投稿。",
-    1: "略低于往年录用论文中位数，建议按下方修改优先级针对性补强后再投。",
+    0: "与录用论文存在明显差距，建议进行较大幅度的技术或实验重构后再投稿。",
+    1: "略低于录用论文中位数，建议按下方修改优先级针对性补强后再投。",
     2: "处于目标会议录用分数线附近，审稿人匹配度与 Rebuttal 表现将起关键作用。",
-    3: "稳健高于目标会议往年平均录用门槛，具备较强竞争力。",
-    4: "显著领先往年录用论文，具备冲击 Oral / Spotlight / Best Paper 的潜力。",
+    3: "稳健高于目标会议平均录用门槛，具备较强竞争力。",
+    4: "显著领先录用论文，具备冲击 Oral / Spotlight / Best Paper 的潜力。",
 }
 
 _ZH_DIM_LABELS = {
@@ -845,6 +845,8 @@ def _oral_stage2_html(
 
     def _peer_tier_badge(rmeta: dict[str, Any]) -> str:
         t_raw = str(rmeta.get("tier") or cohort_lbl).lower()
+        if t_raw == "provisional_top":
+            return "暂定全满分参照" if zh else "Provisional 4/4"
         aw_nm = str(rmeta.get("award_name") or "").strip()
         if t_raw == "award":
             if zh:
@@ -1028,6 +1030,17 @@ def _render_mini_margin_svg(margin: float, outcome: str, *, scale: float = 3.0) 
     )
 
 
+def _comparison_note(payload: dict[str, Any], zh: bool) -> str:
+    option = payload.get("comparison_option")
+    if option and not option.get("requested"):
+        return ("可选独立对比 ICLR 2027（额外用量） · --compare-iclr-2027" if zh else
+                "Optional ICLR 2027 benchmark (extra usage) · --compare-iclr-2027")
+    if payload.get("provisional_top"):
+        return ("ICLR 2027 全满分论文仅作暂定参照，正式奖项和口头报告名单待公布。" if zh else
+                "ICLR 2027 · Unanimous 4/4 reviews serve as provisional Best Paper / Oral proxies only.")
+    return ""
+
+
 def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
     """Build print-ready 2-part editorial HTML/CSS/SVG (Part I: Review Card, Part II: Review Feedback)."""
     is_zh = str(lang or "en").lower().startswith("zh")
@@ -1130,7 +1143,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         base_sum = _ZH_TIER_SUMMARIES.get(tier_idx, str(pos.get("summary", "")))
         s2_gate = f"{pos['stage2_gate_note_zh']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note_zh")) else ""
         card_summary = (
-            f"{base_sum}与 {vm['k_refs']} 篇 {vm['venue']} 往年录用论文匿名对比后，"
+            f"{base_sum}与 {vm['k_refs']} 篇 {vm['venue']} 录用论文匿名对比后，"
             f"本稿综合排名第 {vm['overall_rank']:.1f}/{n_total} 位"
             f"（约为该会议 {pi_pct:.1f}% 历史录用率的 {lift:.2f} 倍）。{pw_clause}{s2_gate}{veto_cap_note(pos, lang='zh')}"
         )
@@ -1291,7 +1304,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             )
         ref_items = "".join(
             f'<li><span class="ref-n">{i:02d}</span><span>{html.escape(_clean_peer_name(str(r.get("title") or r.get("paper_id") or "")))}'
-            + (f' <em>[{html.escape(str(r["tier"]).title())}]</em>' if r.get("tier") else "")
+            + (f' <em>[{html.escape(str(r["tier"]).replace("_", " ").title())}]</em>' if r.get("tier") else "")
             + "</span></li>"
             for i, r in enumerate(audit["references"], start=1)
         )
@@ -1301,7 +1314,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
           <div class="ed-left">
             <div class="ed-num">{sec_num}</div>
             <div class="ed-title">{"参考论文清单" if is_zh else "Reference Pool"}</div>
-            <div class="ed-sub">{f"{len(audit['references'])} 篇同领域往年录用论文" if is_zh else f"{len(audit['references'])} same-field accepted papers"}</div>
+            <div class="ed-sub">{f"{len(audit['references'])} 篇同领域录用论文" if is_zh else f"{len(audit['references'])} same-field accepted papers"}</div>
           </div>
           <div class="ed-right">
             {f'<p class="ed-sub">{html.escape(ref_meta_line)}</p>' if ref_meta_line else ""}
@@ -1374,12 +1387,12 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "ss_lbl": "Borda 均分：" if is_borda else "单次抽签：",
             "venue_avg_lbl": "历史录用率：",
             "profile_h2": "多维度同行站位",
-            "profile_sub": f"{vm['k_refs']} 篇往年录用同行",
+            "profile_sub": f"{vm['k_refs']} 篇录用同行",
             "curve_h2": "综合定位曲线",
             "curve_sub": "第一 + 第二阶段" if has_stage2 else "第一阶段",
             "card_foot": f"P-Accept 盲审评估 · 评审模型：{vm['model']}{align_foot_zh}{rec_foot} · {today_str}",
             "s1_t": "相对优势",
-            "s1_s": "领先往年录用论文的亮点",
+            "s1_s": "领先录用论文的亮点",
             "s2_t": "优先修改项",
             "s2_s": "投稿前最值得补强的关键点",
             "s3_t": "委员会讨论预测",
@@ -2031,6 +2044,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
   {ref_section_html}
 
   <footer class="fb-note">
+    {html.escape(_comparison_note(payload, is_zh))}
     {html.escape(txt['fb_note'])}
   </footer>
 </div>
@@ -2257,6 +2271,9 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
             ax.text(0.68, 1.30, s_note[:96], fontproperties=font_foot, fontsize=8.0, color=(INK["crimson"] if s_st == "fail" else INK["ochre"]))
         ax.text(0.68, 0.90, f"P-Accept Blind Review · Evaluator: {vm['model']}{align_mpl}", fontproperties=font_foot, fontsize=8.5, color=INK["light"])
         ax.text(7.82, 0.90, "01", fontsize=8.5, color=INK["light"], ha="right")
+        note = _comparison_note(payload, lang == "zh")
+        if note:
+            ax.text(0.68, 0.61, note, fontproperties=font_foot, fontsize=8, color=INK["muted"])
         pdf.savefig(fig, facecolor=INK["paper"])
         plt.close(fig)
 

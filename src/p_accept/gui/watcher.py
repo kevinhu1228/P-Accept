@@ -128,6 +128,8 @@ class JobWatcher:
 
     def _check_subagent_staging(self) -> bool:
         sub_dir = self._paths["subagent_dir"]
+        if "comparison_json" in self._paths and self._paths["report_json"].is_file():
+            sub_dir = sub_dir / "iclr2027"
         tasks_path = sub_dir / "tasks.json"
         if not tasks_path.is_file():
             return False
@@ -178,7 +180,10 @@ class JobWatcher:
     def _check_report_ready(self) -> bool:
         if self._report_notified:
             return False
-        report_json = self._paths["report_json"]
+        # Keep watching through the primary report and any host handoff for the comparison.
+        report_json = self._paths.get("comparison_json", self._paths["report_json"])
+        if "comparison_json" in self._paths and not report_json.with_suffix(".pdf").is_file():
+            return False
         if not report_json.is_file() or report_json.stat().st_size == 0:
             return False
         try:
@@ -188,5 +193,5 @@ class JobWatcher:
         if not isinstance(data, dict) or not ("calibration" in data or "protocol_audit" in data):
             return False
         self._report_notified = True
-        self._on_report_ready(report_json)
+        self._on_report_ready(self._paths["report_json"])
         return True

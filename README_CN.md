@@ -145,10 +145,22 @@ Kinetix 在创新性上排第 2，实验排名则接近第 5。[评审速览](fi
 
 [![将稿件与十篇论文一同匿名化，打乱顺序，分别评估价值和证据，再给出录用概率与修改建议。](figures/v41_workflow_zh.svg)](prompts/README.md)
 
-1. **寻找可比的论文。** P-Accept 从 22 个会议的 55,787 条论文记录中检索相关工作，获取可下载的 PDF。运行 `p-accept search-peers --candidate ./draft.pdf --venue ICLR --year 2027` 可以预览匹配结果。
+1. **寻找可比的论文。** P-Accept 从 22 个会议的 66,663 条论文记录中检索相关工作，获取可下载的 PDF。运行 `p-accept search-peers --candidate ./draft.pdf --venue ICLR --year 2027` 可以预览匹配结果。
 2. **匿名盲评。** 程序去除身份线索，检查是否有遗漏，再打乱论文顺序。评审期间，模型只能依据提供的材料判断，不能联网检索。
 3. **多轮比较与质疑。** 审稿人按不同顺序阅读并排名，选取部分论文交换顺序做两两比较，再查找能够证实或排除重大质疑的证据。
 4. **估算录用概率。** 程序结合比较结果、历史评审数据和目标会议录用率给出估计值，报告中也会提供不确定性区间。
+
+### 将 ICML 2027 稿件与 ICLR 2027 论文对比
+
+评估 ICML 2027 稿件时，图形界面和命令行向导会推荐一项可选的独立对比。命令行用户可运行
+
+```bash
+p-accept evaluate --candidate ./draft.pdf --venue ICML --year 2027 --compare-iclr-2027 --out ./review.pdf
+```
+
+程序先保存 ICML 报告，再以 ICLR 2027 录用论文为参照单独评估，生成 `review_iclr2027.pdf` 及对应的 Markdown 和 JSON 文件。第二次评估会额外消耗额度。可用 `--iclr-2027-refs-dir PATH` 指定独立的本地 PDF 目录，并将高分参照论文放在 `PATH/oral/` 下。本地论文需有匹配目录的标题或来源记录。自动下载仅限 ICLR 2027 目录内的论文。常规 ICLR 2027 评估仍默认使用 2026 年的参照论文。
+
+[ICLR 2027 目录](DATA_SOURCES.md#iclr-2027) 收录了 10,876 篇已确认录用的论文。其中 39 篇获得全体审稿人满分（4/4），在官方名单公布前，暂用作第二阶段的**最佳论文及口头报告参照组**。可用 `p-accept search-peers --candidate ./draft.pdf --venue ICLR --ref-year 2027 --oral-only` 在本地预览。
 
 ### AI 以外的领域也可以用吗？
 

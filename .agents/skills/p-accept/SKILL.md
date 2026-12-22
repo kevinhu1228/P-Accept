@@ -87,6 +87,26 @@ The active `v4_1` calibrators (`references/calibration_weights_v41_lw.json` Core
 
 ### Step 1 — Assemble the prior-year reference pool
 
+**For ICML 2027 drafts**, recommend an optional, independent ICLR 2027 benchmark.
+Explain that this takes another evaluation and can use additional quota.
+Only include `--compare-iclr-2027` when the user chooses the extra run.
+Otherwise continue with ICML alone. Preserve the ICML reference set,
+calibration and report. Deliver both reports separately when requested.
+
+The optional report uses ICLR 2027 as both target and reference year, with
+the same-year recency adjustment. Its files end in `_iclr2027`. Supply
+`--iclr-2027-refs-dir PATH` for separate local ICLR PDFs (top peers in
+`PATH/oral/`), or let the CLI retrieve ICLR PDFs. A normal
+`--venue ICLR --year 2027` evaluation still uses 2026 peers by default.
+
+The December 2026 ICLR 2027 catalog has 10,876 confirmed accepts.
+For this reference year, Stage 2 uses only the 39 `provisional_top` papers
+with unanimous 4/4 ratings as temporary Best Paper / Oral proxies. Their
+official award and presentation assignments are unknown. Never describe
+them as confirmed award winners or orals. Preview the pool locally with
+`p-accept search-peers --candidate draft.pdf --venue ICLR --ref-year 2027 --oral-only`.
+Keep titles, ratings and tier metadata outside the blind evaluator context.
+
 The examples below use 10 peers for Save and Standard. For Min, use 6 for the download count (`--k` or `--count`). If the user specifies a larger pool, collect that many peers.
 
 If the user has **not** specified a candidate manuscript yet, first launch `p-accept gui --port 0 --open --background` (single non-blocking call, zero extra tokens) so they can drag-and-drop or pick a file in the GUI, and ask in chat for:
@@ -95,7 +115,7 @@ If the user has **not** specified a candidate manuscript yet, first launch `p-ac
 - **Reference papers source** (choose the cleanest option available):
 
 1. **Option A — Preset-First Automatic Same-Field Peer Fetching (Default & Recommended!):**
-   P-Accept ships a verified, metadata-only **Preset Conference Catalog** (`data/presets/`, **36 conferences / 55,787 verified accepted main-track papers** across `ICLR`, `NeurIPS`, `ICML`, `COLM`, `AAAI`, `CVPR`, `ICCV`, `ECCV`, `ACL`, `EMNLP`, `KDD`, `ISCA`, `ASPLOS`, `MICRO`, `HPCA`, `DAC`, `OSDI`, `SOSP`, `SIGMOD`, `CHI`, `CCS`, `MICCAI`).
+   P-Accept ships a verified, metadata-only **Preset Conference Catalog** (`data/presets/`, **37 venue-years / 66,663 accepted main-track papers** across `ICLR`, `NeurIPS`, `ICML`, `COLM`, `AAAI`, `CVPR`, `ICCV`, `ECCV`, `ACL`, `EMNLP`, `KDD`, `ISCA`, `ASPLOS`, `MICRO`, `HPCA`, `DAC`, `OSDI`, `SOSP`, `SIGMOD`, `CHI`, `CCS`, `MICCAI`).
    - Check bundled presets or inspect top-matched verified prior-year peers **before** downloading:
      ```bash
      p-accept presets

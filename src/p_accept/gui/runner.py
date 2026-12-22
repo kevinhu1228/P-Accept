@@ -61,6 +61,8 @@ def build_evaluate_argv(
     ]
     if req.year is not None:
         args += ["--year", str(req.year)]
+    if req.compare_iclr_2027:
+        args.append("--compare-iclr-2027")
     if req.refs_id:
         args += ["--refs-dir", str(files.get_record(req.refs_id)["path"])]
     if req.oral_refs_id:

@@ -24,11 +24,13 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 
 from p_accept.blind import RawPaper, _strip_preamble_keep_from_abstract, blind_pdf_file
 from p_accept.presets import (
+    PROVISIONAL_TOP,
     download_preset_peers,
     is_valid_pdf,
     min_pages_for_venue,
     normalize_venue_name,
     paper_identity_keys,
+    provisional_preset,
     read_peer_provenance,
     search_preset_peers,
     title_jaccard,
@@ -45,6 +47,7 @@ ORAL_ONLY_TIERS = frozenset({"oral"})
 ORAL_TIERS = frozenset({"oral", "award"})
 TOP_TIER_FALLBACK = frozenset({"oral", "award", "spotlight"})
 MAIN_TIERS = frozenset({"main", "poster", "accept", "accepted"})
+PROVISIONAL_TIERS = frozenset({PROVISIONAL_TOP})
 
 # Nearest sister venues used to fill remaining Stage-2 Best Paper / Oral slots when a target venue
 # (e.g., ISCA, MICRO, ASPLOS, HPCA, OSDI, SOSP) has fewer than K native top-tier peers.
@@ -103,6 +106,8 @@ def recency_adjusted_score(
 def cohort_tier_summary(tiers: list[str]) -> tuple[str, str, str]:
     """Return (cohort_tier_key, en_label, zh_label) honestly reflecting the peer tiers."""
     norm = {str(t or "").lower() for t in tiers if t}
+    if norm == PROVISIONAL_TIERS:
+        return PROVISIONAL_TOP, "Provisional Best Paper / Oral proxies", "暂定最佳论文 / 口头报告参照组"
     if norm <= {"award"} and norm:
         return "award", "Best / Award", "最佳 / 获奖"
     if norm <= {"oral"} and norm:
@@ -125,6 +130,9 @@ def cohort_tier_summary(tiers: list[str]) -> tuple[str, str, str]:
 def format_basket_mix(tier_counts: dict[str, int], *, zh: bool = False) -> str:
     """Format a concise human-readable tier mix, e.g. '3 Best/Award + 7 Oral' or '5 Best/Nominee + 5 Accepted'."""
     parts: list[str] = []
+    n_proxy = tier_counts.get(PROVISIONAL_TOP, 0)
+    if n_proxy:
+        parts.append(f"{n_proxy} 篇全满分暂定参照论文" if zh else f"{n_proxy} provisional 4/4 peers")
     n_aw = int(tier_counts.get("award", 0))
     n_or = int(tier_counts.get("oral", 0))
     n_sp = int(tier_counts.get("spotlight", 0))
@@ -252,6 +260,10 @@ def search_oral_peers(
     if allowed_tiers is not None:
         preset, matches = _query(allowed_tiers)
         return preset, matches, allowed_tiers
+
+    if provisional_preset(venue, expected_year):
+        preset, matches = _query(PROVISIONAL_TIERS)
+        return preset, matches, PROVISIONAL_TIERS
 
     preset, matches = _query(ORAL_TIERS)
     if preset is not None and len(matches) >= min_required:
@@ -438,6 +450,48 @@ def oral_references(
     award_refs: list[RawPaper] = []
     other_refs: list[RawPaper] = []
     allowed_award_years = {int(year), int(year) - 1}
+
+    # A temporary cohort has no official tiers. Never fill it with other
+    # years, sister venues, or ordinary accepts, even if some PDFs are missing.
+    provisional = provisional_preset(venue, year)
+    if provisional:
+        _, matches, _ = search_oral_peers(
+            candidate, venue, ref_year=year, allowed_tiers=PROVISIONAL_TIERS,
+            top_k=provisional["tiers"][PROVISIONAL_TOP],
+        )
+        matches = [m for m in matches if _distinct(m)]
+        if fetch and matches:
+            paths = download_preset_peers(
+                provisional, matches, k=k + 3, cache_dir=directory,
+                max_attempts=len(matches), timeout=15,
+            )["pdf_paths"]
+        else:
+            paths = sorted(directory.glob("*.pdf"))
+        provenance = read_peer_provenance(directory)
+        # With local PDFs, require a catalog match even when a sidecar is absent.
+        by_title = {_compact(m["title"]): m for m in matches}
+        verified = {}
+        for path in paths:
+            record = provenance.get(path.name, {})
+            title = record.get("title")
+            if not title:
+                try:
+                    title = blind_pdf_file(path).title
+                except (OSError, ValueError, RuntimeError):
+                    continue
+            match = by_title.get(_compact(title))
+            if not match or (record.get("paper_id") and record["paper_id"] != match["id"]):
+                continue
+            verified[path.name] = {
+                **record, "paper_id": match["id"], "title": match["title"],
+                "venue": norm_venue, "year": year, "tier": PROVISIONAL_TOP,
+                "award_name": None,
+            }
+        peers = _load_paths(
+            [path for path in paths if path.name in verified], verified,
+            PROVISIONAL_TIERS, allowed_years={year},
+        )
+        return closest_pool(candidate, peers, k=k, provenance=verified, min_pages=min_pages), PROVISIONAL_TOP
 
     if fetch:
         def _fetch_awards_up_to(quota: int, *, include_sisters: bool = False) -> None:

@@ -73,6 +73,7 @@ _OPENREVIEW_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
 }
 _FEATURED_TIERS = {"award", "oral", "spotlight"}
+PROVISIONAL_TOP = "provisional_top"
 _HTTP_ERRORS = (OSError, ValueError, http.client.HTTPException)
 _HEADERS = {"User-Agent": "P-Accept (academic research tool)"}
 
@@ -104,6 +105,11 @@ def min_pages_for_venue(venue: str) -> int:
     return 7 if normalize_venue_name(venue) in _FULL_LENGTH_VENUES else 5
 
 
+def offers_iclr_comparison(venue: str, year: int | None) -> bool:
+    """Limit the optional same-year comparison to ICML 2027 submissions."""
+    return year == 2027 and normalize_venue_name(venue) == "ICML"
+
+
 def resolve_preset(
     venue: str, target_year: int | None = None, ref_year: int | None = None
 ) -> dict | None:
@@ -126,6 +132,16 @@ def load_preset_papers(preset_entry: dict) -> list[dict]:
     """Decompress a catalog's paper records."""
     with gzip.open(_presets_dir() / preset_entry["filename"], "rt", encoding="utf-8") as papers:
         return json.load(papers)
+
+
+def provisional_preset(venue: str, year: int | None = None) -> dict | None:
+    """Use a temporary cohort only while its exact catalog declares one."""
+    preset = resolve_preset(venue, ref_year=year)
+    if not preset or (year is not None and int(preset["year"]) != year):
+        return None
+    if preset.get(PROVISIONAL_TOP, {}).get("official") is False and preset["tiers"].get(PROVISIONAL_TOP):
+        return preset
+    return None
 
 
 def title_tokens(title: str) -> set[str]:
@@ -521,6 +537,8 @@ def download_preset_peers(
         }
         if paper.get("award_name"):
             metadata["award_name"] = paper.get("award_name")
+        if paper.get("tier") == PROVISIONAL_TOP:
+            metadata.update(proxy_basis=paper["proxy_basis"], review_count=paper["review_count"])
         cached = provenance.get(dest.name, {})
         data = None
         pages = 0

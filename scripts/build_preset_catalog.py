@@ -316,6 +316,67 @@ def title_key(title):
     return "".join(c for c in unicodedata.normalize("NFKC", title).casefold() if c.isalnum())
 
 
+def iclr_2027(raw=None):
+    """Build the accepted-paper catalog from the four pinned public metadata files."""
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    raw = raw or ROOT / "data/raw/iclr_pool"
+    sources = json.loads((ROOT / "data/iclr_2027_sources.json").read_bytes())
+    for name, source in sources.items():
+        digest = hashlib.sha256()
+        with (raw / name).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != source["sha256"]:
+            raise ValueError(f"ICLR source has changed: {name}")
+
+    cols = ["id", "number", "status", "title", "primary_area"]
+    submissions = pq.read_table(raw / "submissions.parquet", columns=cols).to_pylist()
+    active = {r["id"]: r["number"] for r in submissions if r["status"] == "Submission"}
+    decisions = {}
+    cols = ["kind", "invitation", "signature", "forum_id", "submission_number", "content"]
+    for batch in pq.ParquetFile(raw / "notes.parquet").iter_batches(2048, columns=cols):
+        for note in batch.filter(pc.equal(batch.column("kind"), "decision")).to_pylist():
+            key = note["forum_id"]
+            if (note["signature"] != "Program_Chairs" or note["invitation"] != "Decision"
+                    or key in decisions or active.get(key) != note["submission_number"]):
+                raise ValueError(f"Invalid or duplicate ICLR decision for {key}")
+            decisions[key] = json.loads(note["content"])["decision"]
+    if decisions.keys() != active.keys() or Counter(decisions.values()) != {
+        "Accept": 10876, "Reject": 22056, "Conditional Accept": 19,
+    }:
+        raise ValueError("Unexpected ICLR 2027 decision coverage")
+
+    accepted = {key: [] for key, label in decisions.items() if label == "Accept"}
+    for review in pq.read_table(raw / "reviews.parquet", columns=["forum_id", "rating"]).to_pylist():
+        if review["forum_id"] in accepted:
+            accepted[review["forum_id"]].append(review["rating"])
+    with (raw / "papers_2027.jsonl").open(encoding="utf-8") as f:
+        tags = {m["id"]: tags_of(m["keywords"]) for m in map(json.loads, f) if m["id"] in accepted}
+    papers = []
+    for row in submissions:
+        key = row["id"]
+        if key not in accepted:
+            continue
+        scores = accepted[key]
+        # Presentation assignments and award decisions are still unknown.
+        proxy = len(scores) >= 2 and all(score == 4 for score in scores)
+        paper = metadata(
+            "ICLR2027", {"id": key, "openreview_id": key}, title_of(row["title"]),
+            "provisional_top" if proxy else "main", area=row["primary_area"], keywords=tags[key],
+        )
+        if proxy:
+            paper.update(proxy_basis="unanimous_4_of_4", review_count=len(scores))
+        papers.append(paper)
+    if (len(papers) != 10876 or len({title_key(p.get("title", "")) for p in papers} - {""}) != len(papers)
+            or {p["openreview_id"] for p in papers} != set(accepted)
+            or Counter(p["review_count"] for p in papers if "review_count" in p) != {3: 38, 2: 1}):
+        raise ValueError("Unexpected December ICLR 2027 coverage or provisional cohort")
+    source = sources["notes.parquet"]["url"].replace("/resolve/", "/tree/").split("/data/")[0]
+    return "ICLR", "iclr", 2027, "Machine Learning", source, papers
+
+
 def first_page_metadata(path, indexed_title):
     """Read first-page title lines and text for transient topic extraction."""
     import pymupdf
@@ -576,7 +637,7 @@ def write_catalog(presets):
             key = f"{slug}_{year}"
             filename = f"{key}.json.gz"
             # Prefer the strongest presentation label when a title is listed twice.
-            tier_order = ("award", "oral", "spotlight", "poster", "main")
+            tier_order = ("award", "oral", "spotlight", "provisional_top", "poster", "main")
             by_title = {}
             for paper in sorted(papers, key=lambda p: (tier_order.index(p["tier"]), -len(p), p["id"])):
                 by_title.setdefault(title_key(paper["title"]), paper)
@@ -591,6 +652,12 @@ def write_catalog(presets):
                 "source": source, "filename": filename, "size_bytes": len(payload),
                 "sha256": hashlib.sha256(payload).hexdigest(),
             })
+            if any(p["tier"] == "provisional_top" for p in papers):
+                manifest["presets"][-1]["provisional_top"] = {
+                    "as_of": "2026-12-20", "official": False,
+                    "purpose": "Temporary Best Paper / Oral comparison",
+                    "rule": "Accepted with at least two reviews, all rated 4/4",
+                }
         if not manifest["presets"]:
             raise ValueError("Invalid catalog size: no presets")
         old_manifest = OUTPUT / "manifest.json"
@@ -628,11 +695,16 @@ def write_catalog(presets):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iclr-2027-only", action="store_true",
+                        help="Refresh only the pinned December 2026 ICLR 2027 preset offline")
     parser.add_argument("--architecture-library", type=Path, default=Path(os.environ.get(
         "P_ACCEPT_ARCH_LIB", Path.home() / "Desktop/AI-library")))
     parser.add_argument("--paperlist-cache", type=Path, default=os.environ.get("P_ACCEPT_PAPERLIST_CACHE"),
                         help="Optional directory of previously downloaded official PaperCopilot JSON files")
     args = parser.parse_args()
+    if args.iclr_2027_only:
+        write_catalog([iclr_2027()])
+        return
     paperlist_jobs = [(directory, year) for directory, (_, _, years) in PAPER_VENUES.items() for year in years]
     with ThreadPoolExecutor(max_workers=8) as pool:
         public = [pool.submit(paper_copilot, directory, year, args.paperlist_cache)

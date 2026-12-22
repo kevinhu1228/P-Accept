@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from p_accept.presets import offers_iclr_comparison
 from p_accept.protocol import TOKEN_MODES
 
 _REF_SELECTIONS = ("topic_matched", "random")
@@ -159,6 +160,7 @@ class EvaluationRequest:
     use_cache: bool = True
     allow_nonstandard_protocol: str | None = None
     allow_weak_model: str | None = None
+    compare_iclr_2027: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "EvaluationRequest":
@@ -190,10 +192,17 @@ class EvaluationRequest:
         if alpha is None:
             raise GuiError(400, "INVALID_FIELD", "pairwise_alpha must be a number", field="pairwise_alpha")
 
+        venue = _require_str(raw, "venue")
+        year = _opt_int(raw, "year", (1990, 2100))
+        compare = _opt_bool(raw, "compare_iclr_2027", False)
+        if compare and not offers_iclr_comparison(venue, year):
+            raise GuiError(400, "INVALID_FIELD", "Comparison requires ICML 2027.", field="compare_iclr_2027")
+
         return cls(
             candidate_id=_require_str(raw, "candidate_id"),
-            venue=_require_str(raw, "venue"),
-            year=_opt_int(raw, "year", (1990, 2100)),
+            venue=venue,
+            year=year,
+            compare_iclr_2027=compare,
             refs_id=_opt_str(raw, "refs_id"),
             oral_refs_id=_opt_str(raw, "oral_refs_id"),
             ref_year=_opt_int(raw, "ref_year", (1990, 2100)),

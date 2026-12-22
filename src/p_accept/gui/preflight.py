@@ -153,6 +153,8 @@ def _collect_warnings(
         warnings.append("Min token mode uses K=6 peers and M=1 permutation (marked as non-standard override on the receipt).")
     if not req.refs_id:
         warnings.append("Auto-fetching prior-year peers requires network access during Step 1 before offline evaluation begins.")
+    if req.compare_iclr_2027:
+        warnings.append("The separate ICLR 2027 evaluation fetches its own peers and uses additional quota.")
     return warnings
 
 
@@ -166,6 +168,8 @@ def _build_cli_preview(
     cmd = ["p-accept", "evaluate", "--candidate", cand_name, "--venue", req.venue]
     if req.year is not None:
         cmd += ["--year", str(req.year)]
+    if req.compare_iclr_2027:
+        cmd.append("--compare-iclr-2027")
     if refs_name:
         cmd += ["--refs-dir", refs_name]
     if oral_refs_name:

@@ -65,6 +65,7 @@ const state = {
     venue: "ICLR",
     customVenue: "",
     year: 2027,
+    compareIclr2027: false,
     refYear: "",
     acceptRate: "",
     mainPageLimit: "",
@@ -433,12 +434,17 @@ function activeVenueName() {
     : state.form.venue;
 }
 
+function offersIclrComparison() {
+  return state.form.venue === "ICML" && Number(state.form.year) === 2027;
+}
+
 function buildEvalRequest({ allowProtocol = null, allowWeak = null } = {}) {
   const f = state.form;
   const req = {
     candidate_id: state.candidate ? state.candidate.id : "",
     venue: activeVenueName(),
     year: f.year ? Number(f.year) : null,
+    compare_iclr_2027: offersIclrComparison() && f.compareIclr2027,
     refs_id: state.refMode === "local" && state.uploadedRefPool ? state.uploadedRefPool.refs_id : null,
     oral_refs_id: state.oralRefsId || null,
     ref_year: f.refYear ? Number(f.refYear) : null,
@@ -481,6 +487,7 @@ function buildCliPreviewString() {
   parts.push("--candidate", state.candidate ? state.candidate.name : "<paper.pdf>");
   parts.push("--venue", activeVenueName());
   if (f.year) parts.push("--year", String(f.year));
+  if (offersIclrComparison() && f.compareIclr2027) parts.push("--compare-iclr-2027");
   if (f.refYear !== "") parts.push("--ref-year", String(f.refYear));
   if (f.acceptRate !== "") parts.push("--accept-rate", String(f.acceptRate));
   if (f.tokenMode !== "save") parts.push("--token-mode", f.tokenMode);
@@ -876,7 +883,7 @@ function handleJobEvent(ev) {
     state.activeJob.stages = stages;
     state.activeJob.current_stage = ev.stage;
   }
-  if (ev.kind === "state" && ev.state) {
+  if ((ev.kind === "state" && ev.state) || (ev.kind === "artifact" && ev.state === "succeeded")) {
     state.activeJob.state = ev.state;
     if (ev.state === "awaiting_host") {
       api.getHandoff(state.activeJob.job_id).then((h) => {
@@ -1328,6 +1335,7 @@ function buildVenueSection() {
         id: "sel-venue",
         onchange: (ev) => {
           state.form.venue = ev.target.value;
+          state.form.compareIclr2027 = false;
           state.preflight = null;
           state.resolvedVenueMeta = null;
           refreshVenueMeta();
@@ -1344,6 +1352,7 @@ function buildVenueSection() {
         value: state.form.year,
         oninput: (ev) => {
           state.form.year = ev.target.value;
+          if (!offersIclrComparison()) state.form.compareIclr2027 = false;
           state.preflight = null;
           updateCliPreviewDom();
         },
@@ -1431,6 +1440,19 @@ function buildVenueSection() {
       }),
     ]),
     grid,
+    offersIclrComparison() ? el("label", { class: "checkbox-row" }, [
+      el("input", {
+        id: "compare-iclr-2027",
+        type: "checkbox",
+        checked: state.form.compareIclr2027,
+        onchange: (ev) => {
+          state.form.compareIclr2027 = ev.target.checked;
+          state.preflight = null;
+          updateCliPreviewDom();
+        },
+      }),
+      el("span", { text: t("compareIclr2027") }),
+    ]) : null,
     readout,
     poolHint,
   ]);
@@ -1867,7 +1889,19 @@ function renderReport() {
     return;
   }
   const p = state.activeReport.payload;
+  const job = state.activeJob;
+  const here = state.activeReport.report_id;
+  const other = here === job?.report_id ? job.comparison_report_id
+    : (here === job?.comparison_report_id ? job.report_id : null);
   const nodes = [
+    other ? el("button", {
+      type: "button", class: "btn-brass", id: "switch-venue-report",
+      text: t(other === job.report_id ? "showIcmlReport" : "showIclrReport"),
+      onclick: () => openReport(other).catch(handleActionError),
+    }) : null,
+    job?.state === "failed" && here === job.report_id && job.request?.compare_iclr_2027
+      ? el("p", { class: "panel-section", text: t("iclrComparisonFailed") }) : null,
+    p.provisional_top ? el("p", { class: "panel-section", text: t("provisionalIclr") }) : null,
     buildVerdictCard(p),
     buildDiagnosticsCard(p),
     buildReceiptAndSanityCard(p),

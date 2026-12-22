@@ -1,6 +1,14 @@
 # Verified Data Sources for P-Accept
 
-All data sources below were verified directly via HTTP and local manifest audits.
+## ICLR 2027
+
+The [December 20, 2026 OpenReview snapshot](https://huggingface.co/datasets/nielsr/iclr-2027-reviews/tree/9327bcfeb5c759588e93a604557e80a186d9e612) contains 42,762 public submissions. Chair decision notes identify 10,876 accepts, 22,056 rejects and 19 conditional accepts. The remaining submissions comprise 7,561 withdrawals and 2,250 desk rejections.
+
+The ICLR 2027 prior uses confirmed accepts divided by all public submissions (25.43%). Among 32,932 unconditional decisions the rate is 33.03% and the mean review count is 3.10. The existing four-point review noise ratio of 4.21 is unchanged. These are retrospective snapshot statistics. No weights were refitted.
+
+The preset contains only unconditional accepts. Its 39 temporary top references each have at least two reviews, all rated 4/4. One has two reviews and 38 have three. These are provisional comparison peers pending official award and presentation designations. The metadata comes from the December snapshot with keywords joined by forum ID from the [October index](https://huggingface.co/datasets/latkes/ai-research-index-iclr-openreview/tree/4c9e09931a7814d7500630ffd064b74f1c01bcf3).
+
+To rebuild only this preset, install the `iclr-build` extra, place the four files in the [pinned source manifest](data/iclr_2027_sources.json) under `data/raw/iclr_pool/` using the manifest keys as filenames, then run `python scripts/build_preset_catalog.py --iclr-2027-only`. The builder verifies SHA-256 digests before processing the local files. No manuscript text, reviewer comments or PDFs are bundled.
 
 ---
 

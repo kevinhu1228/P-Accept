@@ -9,6 +9,8 @@ import json
 import shutil
 import sys
 import tempfile
+import unicodedata
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import chain, islice
 from pathlib import Path
@@ -78,11 +80,15 @@ from p_accept.oral import (
     search_oral_peers,
 )
 from p_accept.presets import (
+    PROVISIONAL_TOP,
     download_preset_peers,
     list_presets,
+    load_preset_papers,
     min_pages_for_venue,
     normalize_venue_name,
+    offers_iclr_comparison,
     peer_source_priority,
+    provisional_preset,
     read_peer_provenance,
     resolve_preset,
     search_preset_peers,
@@ -289,7 +295,16 @@ def cmd_presets(args: argparse.Namespace) -> int:
                 f"{entry['venue']:<10} {entry['year']:>4}  {entry['domain']:<28} "
                 f"{entry['count']:>7} {entry['direct_pdf_count']:>11}"
             )
+            if entry.get(PROVISIONAL_TOP):
+                print(f"  {entry['tiers'][PROVISIONAL_TOP]} provisional Best Paper / Oral proxies "
+                      f"({entry[PROVISIONAL_TOP]['rule']}). No official award or oral designation.")
     return 0
+
+
+ICLR_COMPARISON_HINT = (
+    "For a second benchmark, add --compare-iclr-2027 to the ICML 2027 evaluation. "
+    "This runs a separate ICLR 2027 report with additional evaluator usage."
+)
 
 
 def cmd_search_peers(args: argparse.Namespace) -> int:
@@ -329,6 +344,7 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
         print(json.dumps({
             "preset": preset, "main_body_page_limit": page_limit,
             "matches": matches, "pdf_paths": [str(pdf) for pdf in paths],
+            **({"comparison_option": ICLR_COMPARISON_HINT} if offers_iclr_comparison(args.venue, args.year) else {}),
         }, ensure_ascii=False, indent=2))
     elif preset is None:
         print(f"No preset catalog found for {args.venue}.")
@@ -336,6 +352,8 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
         print(f"No tagged oral or award peers found for {args.venue} {preset['year']}.")
     else:
         print(f"{preset['venue']} {preset['year']} accepted peers")
+        if preset.get(PROVISIONAL_TOP):
+            print("provisional_top = unanimous 4/4 ratings, temporary Best Paper / Oral proxies only.")
         print(f"{'Rank':>4} {'Similarity':>10}  {'Tier':<10}  Title / PDF or DOI")
         for rank, paper in enumerate(matches, start=1):
             link = paper.get("pdf_url") or paper.get("doi") or ""
@@ -348,6 +366,8 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
                 print(pdf)
         if page_limit is not None:
             print(f"[Step 1] Venue main_body_page_limit={page_limit} ({args.venue}{f' {args.year}' if args.year else ''})")
+    if not args.json and offers_iclr_comparison(args.venue, args.year):
+        print(ICLR_COMPARISON_HINT)
     return 0
 
 
@@ -937,11 +957,15 @@ def _run_stage2_oral_cohort(
 
     p_pct = float(cal_pred.get("p_accept", 0.0)) * 100.0
     tier_label = str(pos.get("label") or "Accept")
+    provisional = provisional_preset(args.venue, prior_yr)
+    basket = ("temporary Best Paper / Oral proxies selected by unanimous 4/4 ratings"
+              if provisional else
+              f"targeting up to {award_quota} Best/Award + {max(0, oral_k - award_quota)} Oral/Spotlight")
     print(
         f"\n[Stage 2] Your paper has a strong chance of acceptance ({tier_label}, P(Accept) = {p_pct:.1f}%).\n"
         f"          Taking a little extra time to assess its standing among accepted papers by benchmarking\n"
         f"          it in parallel against {oral_k} disjoint top-tier {args.venue} {prior_yr} peers "
-        f"(targeting up to {award_quota} Best/Award + {max(0, oral_k - award_quota)} Oral/Spotlight)..."
+        f"({basket})..."
     )
     progress.emit_stage(
         "stage_2",
@@ -1075,6 +1099,7 @@ def _run_stage2_oral_cohort(
         "status": "scored",
         "methodology": "stage1_cohort_reuse",
         "cohort_tier": cohort_tier,
+        **({"provisional": provisional[PROVISIONAL_TOP]} if provisional else {}),
         "cohort_label": label_en,
         "cohort_label_zh": label_zh,
         "tier_counts": tier_counts,
@@ -1107,6 +1132,25 @@ def _run_stage2_oral_cohort(
     }
 
 
+def _catalog_peers(candidates: Iterable[RawPaper], preset: dict, provenance: dict) -> Iterator[RawPaper]:
+    """Keep unrelated local or cached PDFs out of the same-year benchmark."""
+    def title_key(title: str) -> str:
+        return "".join(ch for ch in unicodedata.normalize("NFKC", title).casefold() if ch.isalnum())
+
+    records = {title_key(p["title"]): p for p in load_preset_papers(preset)}
+    for paper in candidates:
+        meta = provenance.get(Path(paper.source_path).name, {}) if paper.source_path else {}
+        record = records.get(title_key(meta.get("title") or paper.title))
+        if not record or meta.get("year") not in (None, preset["year"]):
+            continue
+        if meta.get("venue") and normalize_venue_name(meta["venue"]) != preset["venue"]:
+            continue
+        if meta.get("paper_id") and meta["paper_id"] not in {record["id"], record["openreview_id"]}:
+            continue
+        paper.metadata["tier"] = record["tier"]
+        yield paper
+
+
 def _load_stage1_pool(
     candidate: RawPaper,
     refs_dir: Path,
@@ -1116,6 +1160,7 @@ def _load_stage1_pool(
     ref_selection: str,
     seed: int,
     auto_fetched: bool,
+    comparison_preset: dict | None = None,
 ) -> PoolAuditResult:
     """Use spare papers for selection only, then audit the exact Stage 1 cohort."""
     provenance = read_peer_provenance(refs_dir)
@@ -1135,6 +1180,8 @@ def _load_stage1_pool(
         candidate_text=query if ref_selection == "topic_matched" else "",
         prefer_verified=auto_fetched, provenance=provenance,
     )
+    if comparison_preset:
+        candidates = _catalog_peers(candidates, comparison_preset, provenance)
     shortlist = list(islice(candidates, batch_size))
     pool = audit(shortlist)
     if len(shortlist) <= k:
@@ -1351,6 +1398,47 @@ def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    """Finish and save the requested venue before an optional, independent comparison."""
+    compare = getattr(args, "compare_iclr_2027", False)
+    iclr_dir = getattr(args, "iclr_2027_refs_dir", None)
+    if iclr_dir and not compare:
+        print("--iclr-2027-refs-dir requires --compare-iclr-2027.", file=sys.stderr)
+        return 2
+    if not compare:
+        if offers_iclr_comparison(getattr(args, "venue", ""), getattr(args, "year", None)):
+            print(ICLR_COMPARISON_HINT)
+        return _evaluate_single_venue(args)
+    if not offers_iclr_comparison(args.venue, args.year):
+        print("--compare-iclr-2027 is only available for ICML 2027 evaluations.", file=sys.stderr)
+        return 2
+    primary_dirs = (getattr(args, "refs_dir", None), getattr(args, "oral_refs_dir", None))
+    if iclr_dir and any(Path(d).resolve() == iclr_dir.resolve() for d in primary_dirs if d):
+        print("Use a separate directory for ICLR 2027 references.", file=sys.stderr)
+        return 2
+    status = _evaluate_single_venue(args)
+    if status:
+        return status
+    preset = resolve_preset("ICLR", ref_year=2027)
+    if not preset or int(preset["year"]) != 2027:
+        print("ICML report saved. ICLR 2027 comparison requires the exact 2027 preset.", file=sys.stderr)
+        return 2
+    out = Path(args.out or f"{Path(args.candidate).stem}_p_accept_report.pdf")
+    secondary = copy.copy(args)
+    secondary.venue = "ICLR"
+    secondary.year = secondary.ref_year = 2027
+    secondary.comparison_preset = preset
+    secondary.refs_dir = iclr_dir
+    secondary.oral_refs_dir = None
+    secondary.accept_rate = secondary.recency_offset = secondary.main_page_limit = None
+    secondary.compare_iclr_2027 = False
+    secondary.iclr_2027_refs_dir = None
+    secondary.out = out.with_name(out.stem + "_iclr2027.pdf")
+    secondary.subagent_dir = Path(getattr(args, "subagent_dir", None) or out.parent / ".p_accept_subagent") / "iclr2027"
+    print("\nICML report saved. Running the independent ICLR 2027 same-year comparison.")
+    return _evaluate_single_venue(secondary)
+
+
+def _evaluate_single_venue(args: argparse.Namespace) -> int:
     progress.emit_stage("preflight", "running", "Validating evaluation protocol and page limit")
     raw_pipeline = str(getattr(args, "pipeline", "v2") or "v2").strip()
     raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
@@ -1452,6 +1540,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     progress.emit_stage("preflight", "completed", "Protocol pre-flight check passed")
     progress.emit_stage("peers", "running", f"Assembling reference pool for {args.venue} ({prior_yr})")
+    comparison_preset = getattr(args, "comparison_preset", None)
     auto_fetched = False
     if args.refs_dir:
         refs_dir = Path(args.refs_dir)
@@ -1469,26 +1558,30 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         eff_topic = (getattr(args, "ref_topic", "") or "").strip()
         if not eff_topic and ref_selection == "topic_matched":
             eff_topic = extract_candidate_topic_query(cand, max_terms=5)
-        print(
-            f"[0/4] Auto-fetching {required_k} same-field prior-year accepted {args.venue} ({prior_yr}) papers "
-            f"(subfield: {eff_topic or 'venue-wide'}) via presets, OpenAlex, or arXiv into {refs_dir}..."
-        )
-        fetch_venue_references(
-            venue=args.venue,
-            year=prior_yr,
-            out_dir=refs_dir,
-            count=required_k,
-            topic=eff_topic,
-            candidate_text=(cand.abstract or cand.raw_text) if ref_selection == "topic_matched" else "",
-            candidate_title=cand.title,
-            seed=args.seed,
-        )
+        query_text = (cand.abstract or cand.raw_text) if ref_selection == "topic_matched" else ""
+        if comparison_preset:
+            print(f"[0/4] Fetching {required_k} matched ICLR 2027 accepts from the pinned catalog.")
+            _, matches = search_preset_peers(
+                query_text or eff_topic, args.venue, ref_year=prior_yr,
+                candidate_title=cand.title, top_k=max(40, required_k),
+            )
+            download_preset_peers(comparison_preset, matches, k=required_k, cache_dir=refs_dir,
+                                  max_attempts=len(matches))
+        else:
+            print(
+                f"[0/4] Auto-fetching {required_k} same-field accepted {args.venue} ({prior_yr}) papers "
+                f"(subfield: {eff_topic or 'venue-wide'}) via presets, OpenAlex, or arXiv into {refs_dir}..."
+            )
+            fetch_venue_references(
+                venue=args.venue, year=prior_yr, out_dir=refs_dir, count=required_k, topic=eff_topic,
+                candidate_text=query_text, candidate_title=cand.title, seed=args.seed,
+            )
         if pinned_limit is not None:
             _pin_venue_page_limit(refs_dir, args.venue, args.year, pinned_limit)
 
     pool_audit = _load_stage1_pool(
         cand, refs_dir, venue=args.venue, k=max(0, eff_k), ref_selection=ref_selection,
-        seed=args.seed, auto_fetched=auto_fetched,
+        seed=args.seed, auto_fetched=auto_fetched, comparison_preset=comparison_preset,
     )
     refs = pool_audit.valid_refs
     enrich_peer_tiers_from_presets(
@@ -1840,6 +1933,20 @@ def _write_evaluation_outputs(
     md_out = out_raw.with_suffix(".md") if out_raw.suffix.lower() in {".pdf", ".json"} else out_raw
     json_out = md_out.with_suffix(".json")
     pdf_out = out_raw if out_raw.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
+
+    if offers_iclr_comparison(args.venue, args.year):
+        payload["comparison_option"] = {
+            "venue": "ICLR", "year": 2027, "ref_year": 2027, "flag": "--compare-iclr-2027",
+            "requested": bool(getattr(args, "compare_iclr_2027", False)),
+        }
+        if not payload["comparison_option"]["requested"]:
+            report_md += f"\n\n### Optional ICLR 2027 comparison\n\n{ICLR_COMPARISON_HINT}\n"
+    if normalize_venue_name(args.venue) == "ICLR" and payload.get("ref_year") == 2027:
+        preset = provisional_preset("ICLR", 2027)
+        if preset:
+            payload["provisional_top"] = preset[PROVISIONAL_TOP]
+            report_md += ("\n\nICLR 2027 uses unanimous 4/4 reviews as temporary Best Paper / Oral "
+                          "proxies. Official award and presentation designations are pending.\n")
 
     md_out.write_text(report_md, encoding="utf-8")
     json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -2204,8 +2311,15 @@ def cmd_wizard(args: argparse.Namespace) -> int:
     model = input("5. Offline evaluator model (default: auto): ").strip() or "auto"
     ens = input("6. Optional 2nd model for ensemble (press Enter to skip, e.g. codex:gpt-6.2-astra): ").strip() or None
     out_p = input("7. Output report path (default: ./p_accept_report.pdf): ").strip() or "./p_accept_report.pdf"
+    compare_iclr = False
+    if offers_iclr_comparison(venue, year):
+        compare_iclr = input(
+            "8. Recommended optional benchmark – also evaluate against ICLR 2027 "
+            "with separate references and additional evaluator usage? [y/N] "
+        ).strip().lower() in {"y", "yes"}
 
     ns = argparse.Namespace(
+        compare_iclr_2027=compare_iclr,
         candidate=cand,
         refs_dir=str(refs_dir) if refs_dir else None,
         oral_refs_dir=None,
@@ -2310,7 +2424,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--top", type=int, default=15, help="Number of ranked matches")
     p_search.add_argument("--download-dir", type=Path, help="Download verified PDFs into this directory")
     p_search.add_argument("--k", type=int, default=10, help="Maximum number of PDFs to download")
-    p_search.add_argument("--oral-only", action="store_true", help="Restrict matches to tagged Oral / Award papers")
+    p_search.add_argument("--oral-only", action="store_true", help="Show Oral / Award peers or explicitly provisional ICLR 2027 top peers")
     p_search.add_argument("--main-page-limit", type=int, default=None, help="Optional target-year main-body page limit tag to pin into --download-dir")
     p_search.add_argument("--json", action="store_true", help="Print JSON")
     p_search.set_defaults(func=cmd_search_peers)
@@ -2338,6 +2452,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_eval = sub.add_parser("evaluate", help="Run full blind peer-anchored evaluation & calibrated P(Accept)")
     p_eval.add_argument("--candidate", required=True, help="Path to candidate PDF or Markdown")
+    p_eval.add_argument("--compare-iclr-2027", action="store_true",
+                        help="ICML 2027 only. Run a separate ICLR 2027 same-year benchmark with extra evaluator usage")
+    p_eval.add_argument("--iclr-2027-refs-dir", type=Path,
+                        help="Local ICLR 2027 comparison PDFs, with optional oral/ subdirectory (default auto-fetch)")
     p_eval.add_argument("--refs-dir", default=None, help="Directory of prior-year accepted PDFs (if omitted, auto-fetches via presets, OpenAlex, or arXiv!)")
     p_eval.add_argument("--oral-refs-dir", default=None, help="Optional local folder of top-tier Oral/Award PDFs for Stage 2 standing (defaults to <refs-dir>/oral or preset auto-fetch)")
     p_eval.add_argument("--oral-k", type=int, default=None, help=f"Number of disjoint top-tier peers for Stage 2 standing (default: {ORAL_K}, or {MIN_MODE_K} under --token-mode min)")

@@ -24,6 +24,7 @@ import numpy as np
 from scipy import stats
 
 from p_accept.presets import (
+    PROVISIONAL_TOP,
     load_preset_papers,
     resolve_preset,
     title_jaccard,
@@ -245,7 +246,8 @@ def enrich_peer_tiers_from_presets(
     """
     if not peer_audits or not venue:
         return 0
-    missing = [p for p in peer_audits if normalize_peer_tier(getattr(p, "tier", None)) is None]
+    missing = [p for p in peer_audits if getattr(p, "tier", None) != PROVISIONAL_TOP
+               and normalize_peer_tier(getattr(p, "tier", None)) is None]
     if not missing:
         return 0
 

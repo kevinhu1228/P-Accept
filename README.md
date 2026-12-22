@@ -147,10 +147,22 @@ Ask your agent to use **Min** for a first look or add `--token-mode standard` fo
 
 [![Match ten papers, hide identities, compare value and evidence, and produce a review.](figures/v41_workflow.svg)](prompts/README.md)
 
-1. **Find comparable papers.** P-Accept searches 55,787 paper records across 22 conferences and retrieves available PDFs. Preview the matches with `p-accept search-peers --candidate ./draft.pdf --venue ICLR --year 2027`.
+1. **Find comparable papers.** P-Accept searches 66,663 paper records across 22 conferences and retrieves available PDFs. Preview the matches with `p-accept search-peers --candidate ./draft.pdf --venue ICLR --year 2027`.
 2. **Blind the review.** The program removes identifying cues, checks for remaining identifiers, and shuffles the papers. The evaluator reviews the supplied material without web search.
 3. **Rank and challenge.** Reviewers compare papers in different orders, check selected pairs in both directions, and look for evidence that supports or rules out serious objections.
 4. **Estimate acceptance.** P-Accept combines the comparisons with historical review data and the venue's acceptance rate. The report includes an uncertainty interval.
+
+### Comparing an ICML 2027 draft with ICLR 2027
+
+For ICML 2027, the GUI and wizard offer a second benchmark. To opt in at the command line, run
+
+```bash
+p-accept evaluate --candidate ./draft.pdf --venue ICML --year 2027 --compare-iclr-2027 --out ./review.pdf
+```
+
+This saves the ICML report first, then runs a separate evaluation with ICLR 2027 accepted peers and saves `review_iclr2027.pdf`, Markdown and JSON. The second run uses additional quota. Use `--iclr-2027-refs-dir PATH` for local ICLR PDFs, with optional top peers in `PATH/oral/`. Local papers need a matching catalog title or provenance record. Automatic retrieval stays within the ICLR 2027 catalog. Ordinary ICLR 2027 evaluations still default to 2026 peers.
+
+The [ICLR 2027 catalog](DATA_SOURCES.md#iclr-2027) includes 10,876 accepted papers. For Stage 2, the 39 with unanimous 4/4 reviews serve as **provisional Best Paper / Oral references** pending official designations. Preview these locally with `p-accept search-peers --candidate ./draft.pdf --venue ICLR --ref-year 2027 --oral-only`.
 
 ### Can I use this outside AI?
 
