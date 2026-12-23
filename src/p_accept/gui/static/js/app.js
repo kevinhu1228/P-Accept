@@ -65,6 +65,7 @@ const state = {
     venue: "ICLR",
     customVenue: "",
     year: 2027,
+    refVenue: "ICML",
     refYear: "",
     acceptRate: "",
     mainPageLimit: "",
@@ -433,6 +434,17 @@ function activeVenueName() {
     : state.form.venue;
 }
 
+function icmlPoolChoice() {
+  return state.form.venue === "ICML" && Number(state.form.year) === 2027;
+}
+
+function referenceSelection() {
+  if (icmlPoolChoice()) {
+    return { ref_venue: state.form.refVenue, ref_year: state.form.refVenue === "ICLR" ? 2027 : 2026 };
+  }
+  return { ref_year: state.form.refYear ? Number(state.form.refYear) : null };
+}
+
 function buildEvalRequest({ allowProtocol = null, allowWeak = null } = {}) {
   const f = state.form;
   const req = {
@@ -441,7 +453,7 @@ function buildEvalRequest({ allowProtocol = null, allowWeak = null } = {}) {
     year: f.year ? Number(f.year) : null,
     refs_id: state.refMode === "local" && state.uploadedRefPool ? state.uploadedRefPool.refs_id : null,
     oral_refs_id: state.oralRefsId || null,
-    ref_year: f.refYear ? Number(f.refYear) : null,
+    ...referenceSelection(),
     ref_topic: f.refTopic.trim(),
     ref_selection: f.refSelection,
     accept_rate: f.acceptRate !== "" ? Number(f.acceptRate) : null,
@@ -481,7 +493,9 @@ function buildCliPreviewString() {
   parts.push("--candidate", state.candidate ? state.candidate.name : "<paper.pdf>");
   parts.push("--venue", activeVenueName());
   if (f.year) parts.push("--year", String(f.year));
-  if (f.refYear !== "") parts.push("--ref-year", String(f.refYear));
+  const refs = referenceSelection();
+  if (refs.ref_venue) parts.push("--ref-venue", refs.ref_venue);
+  if (refs.ref_year) parts.push("--ref-year", String(refs.ref_year));
   if (f.acceptRate !== "") parts.push("--accept-rate", String(f.acceptRate));
   if (f.tokenMode !== "save") parts.push("--token-mode", f.tokenMode);
   if (f.k !== "") parts.push("--k", String(f.k));
@@ -566,9 +580,10 @@ function closeEventStream() {
   }
 }
 
-function findPresetStats(venueName) {
+function findPresetStats(venueName, refYear) {
   const presets = state.presetsData.presets || [];
-  const matching = presets.filter((p) => (p.venue || "").toUpperCase() === venueName.toUpperCase());
+  const matching = presets.filter((p) => (p.venue || "").toUpperCase() === venueName.toUpperCase()
+    && (!refYear || Number(p.year) === refYear));
   const direct = matching.reduce((acc, p) => acc + (Number(p.direct_pdf_count ?? p.pdf_count ?? p.count) || 0), 0);
   return { count: matching.length, directPdfs: direct, presets: matching };
 }
@@ -745,7 +760,7 @@ async function runPeerPreview() {
       candidate_id: state.candidate.id,
       venue: activeVenueName(),
       year: state.form.year ? Number(state.form.year) : null,
-      ref_year: state.form.refYear ? Number(state.form.refYear) : null,
+      ...referenceSelection(),
       top: 15,
       oral_only: state.peersOralOnly,
     });
@@ -876,7 +891,7 @@ function handleJobEvent(ev) {
     state.activeJob.stages = stages;
     state.activeJob.current_stage = ev.stage;
   }
-  if (ev.kind === "state" && ev.state) {
+  if ((ev.kind === "state" && ev.state) || (ev.kind === "artifact" && ev.state === "succeeded")) {
     state.activeJob.state = ev.state;
     if (ev.state === "awaiting_host") {
       api.getHandoff(state.activeJob.job_id).then((h) => {
@@ -1045,7 +1060,7 @@ function buildDiagnosticSummary() {
     const cal = p.calibration || {};
     const pos = cal.positioning || {};
     lines.push(
-      `Report Venue: ${p.venue || ""} ${p.year || ""} (ref ${p.ref_year || ""})`.trim(),
+      `Report Venue: ${p.venue || ""} ${p.year || ""} (ref ${p.ref_venue || p.venue || ""} ${p.ref_year || ""})`.trim(),
       `Verdict: ${pos.label || pos.tier_key || "N/A"} | P(Accept): ${fmtPct(cal.p_accept, 1)} | Single-Shot: ${fmtPct(cal.p_single_shot, 1)}`,
       `Pipeline: ${p.pipeline || "N/A"} | Evaluator: ${p.ranking?.model || "N/A"}`,
     );
@@ -1317,7 +1332,8 @@ function buildVenueSection() {
 
   const vName = activeVenueName();
   const vMeta = findVenueMeta(vName, state.form.year);
-  const pStats = findPresetStats(vName);
+  const refs = referenceSelection();
+  const pStats = findPresetStats(refs.ref_venue || vName, refs.ref_year);
   const totalConf = state.presetsData.total_conferences || 0;
   const totalPapers = state.presetsData.total_papers || 0;
 
@@ -1328,6 +1344,8 @@ function buildVenueSection() {
         id: "sel-venue",
         onchange: (ev) => {
           state.form.venue = ev.target.value;
+          state.form.refVenue = "ICML";
+          state.peersResult = null;
           state.preflight = null;
           state.resolvedVenueMeta = null;
           refreshVenueMeta();
@@ -1344,6 +1362,8 @@ function buildVenueSection() {
         value: state.form.year,
         oninput: (ev) => {
           state.form.year = ev.target.value;
+          state.form.refVenue = "ICML";
+          state.peersResult = null;
           state.preflight = null;
           updateCliPreviewDom();
         },
@@ -1377,7 +1397,22 @@ function buildVenueSection() {
         },
       }),
     ]) : null,
-    el("div", { class: "field" }, [
+    icmlPoolChoice() ? el("div", { class: "field" }, [
+      el("label", { for: "sel-ref-venue", text: t("labelReferencePool") }),
+      el("select", {
+        id: "sel-ref-venue",
+        onchange: (ev) => {
+          state.form.refVenue = ev.target.value;
+          state.preflight = null;
+          state.peersResult = null;
+          renderConfigure();
+          renderViewer();
+        },
+      }, [
+        el("option", { value: "ICML", selected: state.form.refVenue === "ICML", text: "ICML 2026" }),
+        el("option", { value: "ICLR", selected: state.form.refVenue === "ICLR", text: "ICLR 2027" }),
+      ]),
+    ]) : el("div", { class: "field" }, [
       el("label", { for: "inp-ref-year", text: t("labelRefYear") }),
       el("input", {
         id: "inp-ref-year",
@@ -1431,6 +1466,7 @@ function buildVenueSection() {
       }),
     ]),
     grid,
+    icmlPoolChoice() ? el("p", { class: "field-hint", text: t("icmlPoolHint") }) : null,
     readout,
     poolHint,
   ]);
@@ -1869,6 +1905,7 @@ function renderReport() {
   const p = state.activeReport.payload;
   const nodes = [
     buildVerdictCard(p),
+    p.provisional_top ? el("p", { class: "panel-section", text: t("provisionalIclr") }) : null,
     buildDiagnosticsCard(p),
     buildReceiptAndSanityCard(p),
     (p.pairwise && Array.isArray(p.pairwise.anchor_details) && p.pairwise.anchor_details.length) ? buildPairwiseCard(p.pairwise) : null,
@@ -1900,7 +1937,7 @@ function buildVerdictCard(p) {
 
   const subParts = [
     [p.venue, p.year].filter(Boolean).join(" "),
-    p.ref_year ? `ref ${p.ref_year}` : "",
+    p.ref_year ? `ref ${p.ref_venue || p.venue} ${p.ref_year}` : "",
     p.ranking?.model || "",
     p.pipeline || "",
   ].filter(Boolean);

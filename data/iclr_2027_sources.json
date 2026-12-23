@@ -1,0 +1,22 @@
+{
+  "notes.parquet": {
+    "bytes": 451619683,
+    "sha256": "cea817686e92f2eb56ee10b8baeea54807c13550d0d25a41626b30e4c9f84071",
+    "url": "https://huggingface.co/datasets/nielsr/iclr-2027-reviews/resolve/9327bcfeb5c759588e93a604557e80a186d9e612/data/notes.parquet"
+  },
+  "papers_2027.jsonl": {
+    "bytes": 120421029,
+    "sha256": "a6410db9b74047840da354fc5841f18312b5285beeb95375e518fe93612ad70b",
+    "url": "https://huggingface.co/datasets/latkes/ai-research-index-iclr-openreview/resolve/4c9e09931a7814d7500630ffd064b74f1c01bcf3/papers/iclr-2027/papers.jsonl"
+  },
+  "reviews.parquet": {
+    "bytes": 169206495,
+    "sha256": "259f41db6ae1a06a3843b63c687cfa367a84746a28e9859e4f6db3d9017a6ab9",
+    "url": "https://huggingface.co/datasets/nielsr/iclr-2027-reviews/resolve/9327bcfeb5c759588e93a604557e80a186d9e612/data/reviews.parquet"
+  },
+  "submissions.parquet": {
+    "bytes": 30724698,
+    "sha256": "439c9cd7c2cc4d8663c5ac8d72d8d19940480d16e4ac11fc44fa2f60e27baa05",
+    "url": "https://huggingface.co/datasets/nielsr/iclr-2027-reviews/resolve/9327bcfeb5c759588e93a604557e80a186d9e612/data/submissions.parquet"
+  }
+}

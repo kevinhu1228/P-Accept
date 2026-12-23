@@ -121,6 +121,7 @@ def _to_cli_namespace(
         venue=req.venue,
         year=req.year,
         ref_year=req.ref_year,
+        ref_venue=req.ref_venue,
         ref_selection=req.ref_selection,
         token_mode=req.token_mode,
         k=eff_k,
@@ -152,7 +153,7 @@ def _collect_warnings(
     if req.token_mode == "min":
         warnings.append("Min token mode uses K=6 peers and M=1 permutation (marked as non-standard override on the receipt).")
     if not req.refs_id:
-        warnings.append("Auto-fetching prior-year peers requires network access during Step 1 before offline evaluation begins.")
+        warnings.append("Auto-fetching reference papers requires network access during Step 1 before offline evaluation begins.")
     return warnings
 
 
@@ -166,6 +167,8 @@ def _build_cli_preview(
     cmd = ["p-accept", "evaluate", "--candidate", cand_name, "--venue", req.venue]
     if req.year is not None:
         cmd += ["--year", str(req.year)]
+    if req.ref_venue:
+        cmd.extend(["--ref-venue", req.ref_venue])
     if refs_name:
         cmd += ["--refs-dir", refs_name]
     if oral_refs_name:

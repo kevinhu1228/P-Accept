@@ -71,6 +71,9 @@ const DICT = {
 
     secVenue: "Target Venue & Prior Calibration",
     labelVenue: "Venue",
+    labelReferencePool: "Reference pool",
+    icmlPoolHint: "Choose ICML 2026 for prior-year peers or ICLR 2027 for newer papers. Both use ICML 2027 calibration.",
+    provisionalIclr: "ICLR 2027 uses unanimous 4/4 papers as temporary top references pending official designations.",
     labelCustomVenue: "Custom venue name",
     labelYear: "Submission year",
     labelRefYear: "Reference year",
@@ -87,7 +90,7 @@ const DICT = {
     handoffFileLabel: "Handoff file",
     handoffTasksLabel: "Tasks",
     sourcePreset: "Preset",
-    labelVenuesCount: "venues",
+    labelVenuesCount: "venue-years",
     labelPapersCount: "papers",
 
     secRefs: "Reference Peer Pool",
@@ -352,6 +355,9 @@ const DICT = {
 
     secVenue: "目标会议与先验校准",
     labelVenue: "目标会议",
+    labelReferencePool: "参照论文集",
+    icmlPoolHint: "选择上一届 ICML 2026 或更新的 ICLR 2027 论文作为参照。两者均使用 ICML 2027 的校准参数。",
+    provisionalIclr: "在官方名单公布前，ICLR 2027 暂用全体审稿人均打满分（4/4）的论文作为高分参照。",
     labelCustomVenue: "自定义会议名称",
     labelYear: "投稿年份",
     labelRefYear: "同域参考年份",
@@ -368,7 +374,7 @@ const DICT = {
     handoffFileLabel: "交接文件",
     handoffTasksLabel: "任务进度",
     sourcePreset: "预设",
-    labelVenuesCount: "会议",
+    labelVenuesCount: "届会议",
     labelPapersCount: "论文",
 
     secRefs: "同域参考论文池",

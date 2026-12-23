@@ -61,6 +61,8 @@ def build_evaluate_argv(
     ]
     if req.year is not None:
         args += ["--year", str(req.year)]
+    if req.ref_venue:
+        args.extend(["--ref-venue", req.ref_venue])
     if req.refs_id:
         args += ["--refs-dir", str(files.get_record(req.refs_id)["path"])]
     if req.oral_refs_id:

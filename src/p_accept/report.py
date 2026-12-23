@@ -272,6 +272,9 @@ def format_report_markdown(
                 ]
             )
 
+    ref_year = (protocol_audit or {}).get("ref_year")
+    ref_venue = (protocol_audit or {}).get("ref_venue") or venue
+    peer_label = f"{ref_venue} {ref_year}" if ref_year and (protocol_audit or {}).get("ref_venue") else ref_venue
     iso_mode = (protocol_audit or {}).get("offline_isolation_mode", "hard_sandbox")
     iso_note = (
         "Host subagent isolated mode (fresh prompt-isolated subagents; no web search)"
@@ -310,7 +313,7 @@ def format_report_markdown(
             "| :--- | :--- | :--- |",
             *prob_rows,
             f"| **Positioning Tier** | **{tier_label}** (`{pos['llr_vs_prior']:+.2f}` log-odds lift) | Cutoffs at {venue}: Rej `<{cutoffs['borderline_reject']*100:.1f}%` · B-Rej `<{cutoffs['borderline_accept']*100:.1f}%` · B-Acc `<{cutoffs['accept']*100:.1f}%` · Acc `<{cutoffs['strong_accept']*100:.1f}%` · Strong `≥{cutoffs['strong_accept']*100:.1f}%`{strong_req_note} |",
-            f"| **Target Venue** | **{venue}** ($\\pi_v = {pi_v*100:.1f}\\%${noise_note}) | Benchmarked against $K = {rank_res.k_refs}$ prior-year accepted peers ($M = {rank_res.n_permutations}$ permutations) |",
+            f"| **Target Venue** | **{venue}** ($\\pi_v = {pi_v*100:.1f}\\%${noise_note}) | Benchmarked against $K = {rank_res.k_refs}$ accepted {peer_label} peers ($M = {rank_res.n_permutations}$ permutations) |",
             f"| **Offline Evaluator** | {model_label} | {iso_note} |",
         ]
     )
@@ -390,7 +393,7 @@ def format_report_markdown(
             "",
             "---",
             "",
-            f"## Dimension Standing vs. {rank_res.k_refs} Accepted {venue} Peers",
+            f"## Dimension Standing vs. {rank_res.k_refs} Accepted {peer_label} Peers",
             "",
             "| Dimension | Peer Percentile | Visual Standing | Mean Rank (of " + str(rank_res.k_refs + 1) + ") | Assessment |",
             "| :--- | :---: | :--- | :---: | :--- |",
@@ -493,7 +496,7 @@ def format_report_markdown(
                 "",
                 "---",
                 "",
-                f"## Stage 2: Standing Among {oral_k} Top-Tier {venue} {cohort_lbl} Peers",
+                f"## Stage 2: Standing Among {oral_k} Top-Tier {peer_label} {cohort_lbl} Peers",
                 "",
                 f"> **Summary:** {oral_summary(oral_comparison)} *(Stage 1 $P(\\text{{Accept}})$ is untouched — Stage 2 evaluates relative standing within accepted papers.)*",
                 "",
@@ -532,7 +535,7 @@ def format_report_markdown(
                 ref_key = str(duel.get("ref_key") or "")
                 ref_meta = ref_by_id.get(ref_key) or (oral_refs[idx_o] if idx_o < len(oral_refs) else {})
                 title_o = str(ref_meta.get("title") or ref_key or f"Peer #{idx_o + 1}").replace("|", "/").replace("\n", " ")
-                tier_o = str(ref_meta.get("tier") or cohort_lbl).title()
+                tier_o = str(ref_meta.get("tier") or cohort_lbl).replace("_", " ").title()
                 lines.append(
                     f"| {title_o} | {tier_o} | {order_margins(duel)} | **{duel.get('outcome', '')}** | `{float(duel.get('cand_margin', 0.0)):+.1f}` |"
                 )
@@ -654,13 +657,13 @@ def format_report_markdown(
                 "",
                 "## Reference Pool & Protocol Receipt",
                 "",
-                "| # | Prior-Year Accepted Peer | Tier | Blind Rank | Pages | Topic Sim | Source |",
+                "| # | Accepted Peer | Tier | Blind Rank | Pages | Topic Sim | Source |",
                 "| :---: | :--- | :---: | :---: | :---: | :---: | :--- |",
             ]
         )
         for idx_r, ref_info in enumerate(protocol_audit["references"], start=1):
             r_title = str(ref_info.get("title") or ref_info.get("paper_id") or "—").replace("|", "/")
-            r_tier = str(ref_info.get("tier") or "—").title() if ref_info.get("tier") else "—"
+            r_tier = str(ref_info.get("tier") or "—").replace("_", " ").title()
             r_pid = str(ref_info.get("paper_id") or "")
             r_rank_val = ref_ranks_map.get(r_pid)
             r_rank = f"`#{float(r_rank_val):.1f}`" if r_rank_val is not None else "—"

@@ -384,9 +384,9 @@ def test_catalog_config_presets_models_examples_benchmarks(gui_env: dict[str, An
 
     status, presets = client.get_json("/api/presets")
     assert status == 200
-    assert presets["total_conferences"] == 36
-    assert presets["total_papers"] == 55787
-    assert len(presets["presets"]) == 36
+    assert presets["total_conferences"] == 37
+    assert presets["total_papers"] == 66663
+    assert len(presets["presets"]) == 37
 
     status, iclr = client.get_json("/api/presets?venue=ICLR")
     assert status == 200
@@ -693,6 +693,29 @@ def _wait_for_job_state(client: _GuiClient, job_id: str, targets: set[str], time
     raise AssertionError(f"Job {job_id} did not reach {targets}; last={last}")
 
 
+def test_icml_peer_selector_keeps_icml_calibration(gui_env):
+    client = gui_env["client"]
+    _, cfg = client.get_json("/api/config")
+    req = {"candidate_id": cfg["prefill"]["candidate_id"], "venue": "ICML",
+           "year": 2027, "model": "claude-cli:opus"}
+    status, baseline = client.post_json("/api/preflight-check", req)
+    assert status == 200
+    status, default_peers = client.post_json("/api/peers/search", req)
+    assert status == 200 and default_peers["preset"]["key"] == "icml_2026"
+    req["ref_venue"] = "ICLR"
+    status, preview = client.post_json("/api/preflight-check", req)
+    assert status == 200 and preview["venue_info"] == baseline["venue_info"]
+    argv = preview["cli_preview"]
+    assert argv[argv.index("--ref-venue") + 1] == "ICLR"
+    assert argv[argv.index("--ref-year") + 1] == "2027"
+    status, peers = client.post_json("/api/peers/search", req)
+    assert status == 200
+    assert peers["preset"]["key"] == "iclr_2027"
+    assert peers["main_body_page_limit"] == baseline["venue_info"]["main_body_page_limit"]
+    assert client.post_json("/api/preflight-check", {**req, "ref_year": 2026})[0] == 400
+    assert client.post_json("/api/peers/search", {**req, "year": 2026})[0] == 400
+
+
 def test_job_subprocess_sse_replay_and_cancel(gui_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     client: _GuiClient = gui_env["client"]
     tmp_path: Path = gui_env["tmp_path"]
@@ -950,9 +973,9 @@ def test_catalog_iclr2027_telemetry_and_get_session_reload(gui_env: dict[str, An
     assert iclr_list, f"ICLR missing from venues: {presets['venues'][:3]}"
     iclr = iclr_list[0]
     by_2027 = iclr.get("by_year", {}).get("2027") or iclr
-    assert abs(float(by_2027["accept_rate"]) - 0.28) < 0.005
+    assert float(by_2027["accept_rate"]) == round(10876 / 42762, 4)
     assert abs(float(by_2027["noise_ratio_v"]) - 4.21) < 0.02
-    assert abs(float(by_2027["n_reviewers"]) - 3.09) < 0.02
+    assert float(by_2027["n_reviewers"]) == 3.10
     assert abs(float(by_2027["arbuzov_gamma"]) - 0.84) < 0.02
 
     # Peer preview returns actionable source URLs (not blank/dashes)

@@ -15,7 +15,16 @@ venues:
       2024: {accept_rate: 0.310, noise_ratio_v: 2.95, n_reviewers: 3.8, note: "Verified from OpenReview/papercopilot"}
       2025: {accept_rate: 0.317, noise_ratio_v: 3.15, n_reviewers: 3.7, note: "Verified from OpenReview/papercopilot"}
       2026: {accept_rate: 0.274, noise_ratio_v: 3.35, n_reviewers: 3.5, note: "Official ICLR 2026 retrospective (27.4%)"}
-      2027: {accept_rate: 0.280, noise_ratio_v: 4.21, n_reviewers: 3.09, note: "Arbuzov et al. (2026) 4-point scale"}
+      2027:
+        accept_rate: 0.254338
+        noise_ratio_v: 4.21
+        n_reviewers: 3.10
+        snapshot: "2026-12-20"
+        source: "https://huggingface.co/datasets/nielsr/iclr-2027-reviews/tree/9327bcfeb5c759588e93a604557e80a186d9e612"
+        counts: {public: 42762, accept: 10876, reject: 22056, conditional: 19, withdrawn: 7561, desk_reject: 2250}
+        decided_accept_rate: 0.330256
+        provisional_top: {count: 39, official: false, rule: "Unconditional accept with at least two ratings, all 4/4"}
+        note: "Snapshot estimate using confirmed accepts / all public submissions. Binary rate and mean reviewer count use unconditional decisions only. Arbuzov four-point noise ratio retained."
   NeurIPS:
     full_name: "Conference on Neural Information Processing Systems"
     domain: "machine_learning"

@@ -9,6 +9,8 @@ import json
 import shutil
 import sys
 import tempfile
+import unicodedata
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import chain, islice
 from pathlib import Path
@@ -78,11 +80,15 @@ from p_accept.oral import (
     search_oral_peers,
 )
 from p_accept.presets import (
+    PROVISIONAL_TOP,
     download_preset_peers,
     list_presets,
+    load_preset_papers,
     min_pages_for_venue,
     normalize_venue_name,
+    reference_pool_choice,
     peer_source_priority,
+    provisional_preset,
     read_peer_provenance,
     resolve_preset,
     search_preset_peers,
@@ -289,10 +295,37 @@ def cmd_presets(args: argparse.Namespace) -> int:
                 f"{entry['venue']:<10} {entry['year']:>4}  {entry['domain']:<28} "
                 f"{entry['count']:>7} {entry['direct_pdf_count']:>11}"
             )
+            if entry.get(PROVISIONAL_TOP):
+                print(f"  {entry['tiers'][PROVISIONAL_TOP]} provisional Best Paper / Oral proxies "
+                      f"({entry[PROVISIONAL_TOP]['rule']}). No official award or oral designation.")
     return 0
 
 
+def _resolve_reference_args(args: argparse.Namespace) -> argparse.Namespace:
+    """Only peer selection uses the reference venue. All scoring targets the submission venue."""
+    args = copy.copy(args)
+    args.ref_venue, args.ref_year = reference_pool_choice(
+        getattr(args, "venue", ""), getattr(args, "year", None),
+        getattr(args, "ref_venue", None), getattr(args, "ref_year", None),
+    )
+    args.comparison_preset = None
+    if normalize_venue_name(args.ref_venue) != normalize_venue_name(getattr(args, "venue", "")):
+        preset = resolve_preset(args.ref_venue, ref_year=args.ref_year)
+        if not preset or int(preset["year"]) != args.ref_year:
+            raise ValueError("ICLR 2027 peers require the exact 2027 preset.")
+        args.comparison_preset = preset
+    elif normalize_venue_name(args.ref_venue) == "ICML" and getattr(args, "year", None) == 2027:
+        print("ICML 2027 defaults to ICML 2026 peers. Use --ref-venue ICLR to select ICLR 2027 instead.",
+              file=sys.stderr)
+    return args
+
+
 def cmd_search_peers(args: argparse.Namespace) -> int:
+    try:
+        args = _resolve_reference_args(args)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     path = Path(args.candidate)
     candidate = _load_candidate(path)
     title = candidate.title
@@ -305,7 +338,7 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
     if getattr(args, "oral_only", False):
         preset, matches, _ = search_oral_peers(
             candidate,
-            args.venue,
+            args.ref_venue,
             target_year=args.year,
             ref_year=args.ref_year,
             top_k=args.top,
@@ -314,7 +347,7 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
         )
     else:
         preset, matches = search_preset_peers(
-            query_text, args.venue, target_year=args.year, ref_year=args.ref_year,
+            query_text, args.ref_venue, target_year=args.year, ref_year=args.ref_year,
             top_k=args.top, candidate_title=title,
         )
     paths = []
@@ -329,6 +362,7 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
         print(json.dumps({
             "preset": preset, "main_body_page_limit": page_limit,
             "matches": matches, "pdf_paths": [str(pdf) for pdf in paths],
+            "ref_venue": args.ref_venue,
         }, ensure_ascii=False, indent=2))
     elif preset is None:
         print(f"No preset catalog found for {args.venue}.")
@@ -336,6 +370,8 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
         print(f"No tagged oral or award peers found for {args.venue} {preset['year']}.")
     else:
         print(f"{preset['venue']} {preset['year']} accepted peers")
+        if preset.get(PROVISIONAL_TOP):
+            print("provisional_top = unanimous 4/4 ratings, temporary Best Paper / Oral proxies only.")
         print(f"{'Rank':>4} {'Similarity':>10}  {'Tier':<10}  Title / PDF or DOI")
         for rank, paper in enumerate(matches, start=1):
             link = paper.get("pdf_url") or paper.get("doi") or ""
@@ -937,16 +973,21 @@ def _run_stage2_oral_cohort(
 
     p_pct = float(cal_pred.get("p_accept", 0.0)) * 100.0
     tier_label = str(pos.get("label") or "Accept")
+    ref_venue = getattr(args, "ref_venue", None) or args.venue
+    provisional = provisional_preset(ref_venue, prior_yr)
+    basket = ("temporary Best Paper / Oral proxies selected by unanimous 4/4 ratings"
+              if provisional else
+              f"targeting up to {award_quota} Best/Award + {max(0, oral_k - award_quota)} Oral/Spotlight")
     print(
         f"\n[Stage 2] Your paper has a strong chance of acceptance ({tier_label}, P(Accept) = {p_pct:.1f}%).\n"
         f"          Taking a little extra time to assess its standing among accepted papers by benchmarking\n"
-        f"          it in parallel against {oral_k} disjoint top-tier {args.venue} {prior_yr} peers "
-        f"(targeting up to {award_quota} Best/Award + {max(0, oral_k - award_quota)} Oral/Spotlight)..."
+        f"          it in parallel against {oral_k} disjoint top-tier {ref_venue} {prior_yr} peers "
+        f"({basket})..."
     )
     progress.emit_stage(
         "stage_2",
         "running",
-        f"Benchmarking against {oral_k} disjoint top-tier {args.venue} {prior_yr} peers",
+        f"Benchmarking against {oral_k} disjoint top-tier {ref_venue} {prior_yr} peers",
         total=oral_k,
         unit="peers",
     )
@@ -954,7 +995,7 @@ def _run_stage2_oral_cohort(
         pool, cohort_tier = oral_references(
             cand,
             stage1_refs,
-            args.venue,
+            ref_venue,
             prior_yr,
             directory=oral_dir,
             fetch=fetch,
@@ -965,7 +1006,7 @@ def _run_stage2_oral_cohort(
         if len(pool.valid_refs) < oral_k or pool.low_relevance:
             print(
                 f"[Stage 2] Only {len(pool.valid_refs)}/{oral_k} relevant disjoint top-tier peers available "
-                f"for {args.venue} {prior_yr}; keeping Stage 1 report without Stage 2 standing.",
+                f"for {ref_venue} {prior_yr}; keeping Stage 1 report without Stage 2 standing.",
                 file=sys.stderr,
             )
             progress.emit_stage("stage_2", "skipped", f"Only {len(pool.valid_refs)}/{oral_k} top-tier peers available")
@@ -989,7 +1030,7 @@ def _run_stage2_oral_cohort(
             cand=cand,
             cand_path=cand_path,
             refs=oral_refs,
-            venue=f"{args.venue} {label_en}",
+            venue=f"{ref_venue} {label_en}",
             models_to_run=models_to_run,
             primary_model=models_to_run[0],
             use_v2=use_v2,
@@ -1075,6 +1116,7 @@ def _run_stage2_oral_cohort(
         "status": "scored",
         "methodology": "stage1_cohort_reuse",
         "cohort_tier": cohort_tier,
+        **({"provisional": provisional[PROVISIONAL_TOP]} if provisional else {}),
         "cohort_label": label_en,
         "cohort_label_zh": label_zh,
         "tier_counts": tier_counts,
@@ -1082,6 +1124,7 @@ def _run_stage2_oral_cohort(
         "basket_mix_zh": mix_zh,
         "award_standing": award_standing,
         "k_refs": len(oral_refs),
+        "ref_venue": ref_venue,
         "ref_year": prior_yr,
         "source": "preset" if fetch else "local_manifest",
         "mean_topic_similarity": pool.mean_topic_similarity,
@@ -1107,6 +1150,25 @@ def _run_stage2_oral_cohort(
     }
 
 
+def _catalog_peers(candidates: Iterable[RawPaper], preset: dict, provenance: dict) -> Iterator[RawPaper]:
+    """Keep unrelated local or cached PDFs out of the same-year benchmark."""
+    def title_key(title: str) -> str:
+        return "".join(ch for ch in unicodedata.normalize("NFKC", title).casefold() if ch.isalnum())
+
+    records = {title_key(p["title"]): p for p in load_preset_papers(preset)}
+    for paper in candidates:
+        meta = provenance.get(Path(paper.source_path).name, {}) if paper.source_path else {}
+        record = records.get(title_key(meta.get("title") or paper.title))
+        if not record or meta.get("year") not in (None, preset["year"]):
+            continue
+        if meta.get("venue") and normalize_venue_name(meta["venue"]) != preset["venue"]:
+            continue
+        if meta.get("paper_id") and meta["paper_id"] not in {record["id"], record["openreview_id"]}:
+            continue
+        paper.metadata["tier"] = record["tier"]
+        yield paper
+
+
 def _load_stage1_pool(
     candidate: RawPaper,
     refs_dir: Path,
@@ -1116,6 +1178,7 @@ def _load_stage1_pool(
     ref_selection: str,
     seed: int,
     auto_fetched: bool,
+    comparison_preset: dict | None = None,
 ) -> PoolAuditResult:
     """Use spare papers for selection only, then audit the exact Stage 1 cohort."""
     provenance = read_peer_provenance(refs_dir)
@@ -1135,6 +1198,8 @@ def _load_stage1_pool(
         candidate_text=query if ref_selection == "topic_matched" else "",
         prefer_verified=auto_fetched, provenance=provenance,
     )
+    if comparison_preset:
+        candidates = _catalog_peers(candidates, comparison_preset, provenance)
     shortlist = list(islice(candidates, batch_size))
     pool = audit(shortlist)
     if len(shortlist) <= k:
@@ -1351,6 +1416,11 @@ def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    try:
+        args = _resolve_reference_args(args)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     progress.emit_stage("preflight", "running", "Validating evaluation protocol and page limit")
     raw_pipeline = str(getattr(args, "pipeline", "v2") or "v2").strip()
     raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
@@ -1433,7 +1503,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     pinned_limit = explicit_limit or _read_pinned_venue_page_limit(
         refs_dir_hint, venue=args.venue, year=args.year
     )
-    if pinned_limit is None and not args.refs_dir:
+    if pinned_limit is None and (not args.refs_dir or args.comparison_preset):
         pinned_limit = lookup_venue_page_limit(args.venue, year=args.year)
     cand_main_pages = cand.metadata.get("main_body_pages") if cand_path.suffix.lower() == ".pdf" else None
     if pinned_limit is not None and cand_main_pages is not None and int(cand_main_pages) < int(pinned_limit) - 2:
@@ -1451,48 +1521,53 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
 
     progress.emit_stage("preflight", "completed", "Protocol pre-flight check passed")
-    progress.emit_stage("peers", "running", f"Assembling reference pool for {args.venue} ({prior_yr})")
+    progress.emit_stage("peers", "running", f"Assembling reference pool for {args.ref_venue} ({prior_yr})")
+    comparison_preset = args.comparison_preset
     auto_fetched = False
     if args.refs_dir:
         refs_dir = Path(args.refs_dir)
     else:
         auto_fetched = True
-        catalog_yr = _auto_fetch_ref_year(args.venue, prior_yr)
+        catalog_yr = _auto_fetch_ref_year(args.ref_venue, prior_yr)
         if catalog_yr != prior_yr:
             print(
-                f"[0/4] No {args.venue} {prior_yr} preset catalog; using the {catalog_yr} "
+                f"[0/4] No {args.ref_venue} {prior_yr} preset catalog; using the {catalog_yr} "
                 f"catalog as the reference year."
             )
             prior_yr = catalog_yr
-        safe_v = "".join(ch if ch.isalnum() else "_" for ch in args.venue.strip()) or "venue"
+        safe_v = "".join(ch if ch.isalnum() else "_" for ch in args.ref_venue.strip()) or "venue"
         refs_dir = Path(f"./refs_{safe_v}_{prior_yr}")
         eff_topic = (getattr(args, "ref_topic", "") or "").strip()
         if not eff_topic and ref_selection == "topic_matched":
             eff_topic = extract_candidate_topic_query(cand, max_terms=5)
-        print(
-            f"[0/4] Auto-fetching {required_k} same-field prior-year accepted {args.venue} ({prior_yr}) papers "
-            f"(subfield: {eff_topic or 'venue-wide'}) via presets, OpenAlex, or arXiv into {refs_dir}..."
-        )
-        fetch_venue_references(
-            venue=args.venue,
-            year=prior_yr,
-            out_dir=refs_dir,
-            count=required_k,
-            topic=eff_topic,
-            candidate_text=(cand.abstract or cand.raw_text) if ref_selection == "topic_matched" else "",
-            candidate_title=cand.title,
-            seed=args.seed,
-        )
-        if pinned_limit is not None:
+        query_text = (cand.abstract or cand.raw_text) if ref_selection == "topic_matched" else ""
+        if comparison_preset:
+            print(f"[0/4] Fetching {required_k} matched ICLR 2027 accepts from the pinned catalog.")
+            _, matches = search_preset_peers(
+                query_text or eff_topic, args.ref_venue, ref_year=prior_yr,
+                candidate_title=cand.title, top_k=max(40, required_k),
+            )
+            download_preset_peers(comparison_preset, matches, k=required_k, cache_dir=refs_dir,
+                                  max_attempts=len(matches))
+        else:
+            print(
+                f"[0/4] Auto-fetching {required_k} same-field accepted {args.ref_venue} ({prior_yr}) papers "
+                f"(subfield: {eff_topic or 'venue-wide'}) via presets, OpenAlex, or arXiv into {refs_dir}..."
+            )
+            fetch_venue_references(
+                venue=args.ref_venue, year=prior_yr, out_dir=refs_dir, count=required_k, topic=eff_topic,
+                candidate_text=query_text, candidate_title=cand.title, seed=args.seed,
+            )
+        if pinned_limit is not None and not comparison_preset:
             _pin_venue_page_limit(refs_dir, args.venue, args.year, pinned_limit)
 
     pool_audit = _load_stage1_pool(
-        cand, refs_dir, venue=args.venue, k=max(0, eff_k), ref_selection=ref_selection,
-        seed=args.seed, auto_fetched=auto_fetched,
+        cand, refs_dir, venue=args.ref_venue, k=max(0, eff_k), ref_selection=ref_selection,
+        seed=args.seed, auto_fetched=auto_fetched, comparison_preset=comparison_preset,
     )
     refs = pool_audit.valid_refs
     enrich_peer_tiers_from_presets(
-        pool_audit.peer_audits, args.venue, ref_year=prior_yr, target_year=args.year
+        pool_audit.peer_audits, args.ref_venue, ref_year=prior_yr, target_year=args.year
     )
     tier_by_pid = {pa.paper_id: pa.tier for pa in pool_audit.peer_audits if pa.tier}
     for r in refs:
@@ -1504,7 +1579,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         progress.emit_stage("peers", "failed", f"Reference pool audit failed ({len(refs)}/{required_k} valid peers)")
         eff_topic = (getattr(args, "ref_topic", "") or "").strip() or extract_candidate_topic_query(cand, max_terms=5)
         suggestions = suggest_same_field_papers(
-            args.venue,
+            args.ref_venue,
             prior_yr,
             topic=eff_topic,
             candidate_text=cand.abstract or cand.raw_text,
@@ -1512,15 +1587,15 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             limit=max(required_k, 10),
         )
         violations = list(pool_audit.issues) or [
-            f"Only {len(refs)}/{required_k} valid same-field prior-year accepted peers available for {args.venue} {prior_yr}."
+            f"Only {len(refs)}/{required_k} valid same-field accepted peers available for {args.ref_venue} {prior_yr}."
         ]
         next_steps = [
-            f"Download at least {required_k} same-field accepted {args.venue} {prior_yr} PDFs into {refs_dir} and re-run with --refs-dir {refs_dir}.",
+            f"Download at least {required_k} same-field accepted {args.ref_venue} {prior_yr} PDFs into {refs_dir} and re-run with --refs-dir {refs_dir}.",
             'Or, ONLY if the user explicitly approves a smaller or non-same-field reference pool, re-run with --allow-nonstandard-protocol "<user-approved reason>".',
         ]
         print(
             format_protocol_block_error(
-                title=f"Reference pool audit failed for {args.venue} {prior_yr} (subfield: '{eff_topic}').",
+                title=f"Reference pool audit failed for {args.ref_venue} {prior_yr} (subfield: '{eff_topic}').",
                 violations=violations,
                 next_steps=next_steps,
             ),
@@ -1528,8 +1603,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
         if suggestions:
             refs_dir.mkdir(parents=True, exist_ok=True)
-            sug_md = [f"# Suggested {args.venue} {prior_yr} Same-Field Papers to Download\n"]
-            print(f"\nClosest same-field {args.venue} {prior_yr} accepted papers:", file=sys.stderr)
+            sug_md = [f"# Suggested {args.ref_venue} {prior_yr} Same-Field Papers to Download\n"]
+            print(f"\nClosest same-field {args.ref_venue} {prior_yr} accepted papers:", file=sys.stderr)
             for idx_s, s in enumerate(suggestions, start=1):
                 line = f"  {idx_s}. {s['title']} — {s['url']}"
                 print(line, file=sys.stderr)
@@ -1639,7 +1714,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             cand=cand,
             cand_path=cand_path,
             refs=refs,
-            venue=args.venue,
+            venue=args.ref_venue,
             models_to_run=models_to_run,
             primary_model=primary_spec,
             use_v2=use_v2,
@@ -1738,7 +1813,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         permutations=eff_permutations,
         pipeline="v2.5" if pairwise_res is not None else "v2",
         ref_selection=ref_selection,
-        ref_source="auto_openalex_arxiv" if auto_fetched else f"local:{refs_dir.name}",
+        ref_source=("preset:iclr_2027" if comparison_preset else "auto_openalex_arxiv")
+        if auto_fetched else f"local:{refs_dir.name}",
         ref_year=prior_yr,
         vision=actual_vision_used,
         independent_dims=use_indep,
@@ -1752,6 +1828,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         token_mode=token_mode,
     )
 
+    protocol_receipt["ref_venue"] = args.ref_venue
     try:
         oral_comparison = _run_stage2_oral_cohort(
             args=args,
@@ -1840,6 +1917,17 @@ def _write_evaluation_outputs(
     md_out = out_raw.with_suffix(".md") if out_raw.suffix.lower() in {".pdf", ".json"} else out_raw
     json_out = md_out.with_suffix(".json")
     pdf_out = out_raw if out_raw.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
+
+    ref_venue = getattr(args, "ref_venue", None) or args.venue
+    payload["ref_venue"] = ref_venue
+    if normalize_venue_name(args.venue) == "ICML" and args.year == 2027:
+        report_md += f"\n\nThis ICML 2027 evaluation uses the {ref_venue} {payload['ref_year']} reference pool.\n"
+    if normalize_venue_name(ref_venue) == "ICLR" and payload.get("ref_year") == 2027:
+        preset = provisional_preset("ICLR", 2027)
+        if preset:
+            payload["provisional_top"] = preset[PROVISIONAL_TOP]
+            report_md += ("\n\nICLR 2027 uses unanimous 4/4 reviews as temporary Best Paper / Oral "
+                          "proxies. Official award and presentation designations are pending.\n")
 
     md_out.write_text(report_md, encoding="utf-8")
     json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -1955,6 +2043,8 @@ def _emit_page_limit_reject(
         "offline_isolation_mode": "hard_sandbox",
         "main_body_pages": cand_main_pages,
         "main_body_page_limit": main_page_limit,
+        "ref_year": prior_yr,
+        "ref_venue": getattr(args, "ref_venue", None) or args.venue,
         "references": [],
     }
     report_md = format_report_markdown(
@@ -2194,18 +2284,25 @@ def cmd_wizard(args: argparse.Namespace) -> int:
     venue = input("2. Target venue [e.g. ICLR, NeurIPS, ICML, CVPR, ACL, ISCA, ASPLOS] (default: ICLR): ").strip() or "ICLR"
     year_s = input("3. Target year (default: 2026): ").strip() or "2026"
     year = int(year_s) if year_s.isdigit() else None
+    ref_venue = None
+    if normalize_venue_name(venue) == "ICML" and year == 2027:
+        choice = input("Reference pool [1] ICML 2026 (default) or [2] ICLR 2027 (recommended alternative)? ").strip().lower()
+        if choice not in {"", "1", "icml", "icml 2026", "2", "iclr", "iclr 2027"}:
+            print("Choose 1 for ICML 2026 or 2 for ICLR 2027.", file=sys.stderr)
+            return 2
+        ref_venue = "ICLR" if choice in {"2", "iclr", "iclr 2027"} else "ICML"
     ref_choice = input("4. Reference source — [A]uto-fetch from arXiv or [L]ocal PDF folder? (A/l, default: A): ").strip().lower()
 
     refs_dir: Path | None = None  # None lets `evaluate` fetch peers that match the candidate's topic
     if ref_choice.startswith("l"):
-        refs_s = input("   Path to local folder of prior-year accepted PDFs: ").strip()
+        refs_s = input("   Path to local folder of accepted PDFs: ").strip()
         refs_dir = Path(refs_s)
 
     model = input("5. Offline evaluator model (default: auto): ").strip() or "auto"
     ens = input("6. Optional 2nd model for ensemble (press Enter to skip, e.g. codex:gpt-6.2-astra): ").strip() or None
     out_p = input("7. Output report path (default: ./p_accept_report.pdf): ").strip() or "./p_accept_report.pdf"
-
     ns = argparse.Namespace(
+        ref_venue=ref_venue,
         candidate=cand,
         refs_dir=str(refs_dir) if refs_dir else None,
         oral_refs_dir=None,
@@ -2306,11 +2403,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--candidate", required=True, help="Candidate PDF, text, or Markdown file")
     p_search.add_argument("--venue", required=True, help="Target conference acronym")
     p_search.add_argument("--year", type=int, help="Target submission year")
+    p_search.add_argument("--ref-venue", choices=["ICML", "ICLR"], type=str.upper,
+                        help="ICML 2027 only. Choose ICML 2026 (default) or ICLR 2027 peers for one ICML evaluation.")
     p_search.add_argument("--ref-year", type=int, help="Preferred reference year")
     p_search.add_argument("--top", type=int, default=15, help="Number of ranked matches")
     p_search.add_argument("--download-dir", type=Path, help="Download verified PDFs into this directory")
     p_search.add_argument("--k", type=int, default=10, help="Maximum number of PDFs to download")
-    p_search.add_argument("--oral-only", action="store_true", help="Restrict matches to tagged Oral / Award papers")
+    p_search.add_argument("--oral-only", action="store_true", help="Show Oral / Award peers or explicitly provisional ICLR 2027 top peers")
     p_search.add_argument("--main-page-limit", type=int, default=None, help="Optional target-year main-body page limit tag to pin into --download-dir")
     p_search.add_argument("--json", action="store_true", help="Print JSON")
     p_search.set_defaults(func=cmd_search_peers)
@@ -2338,11 +2437,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_eval = sub.add_parser("evaluate", help="Run full blind peer-anchored evaluation & calibrated P(Accept)")
     p_eval.add_argument("--candidate", required=True, help="Path to candidate PDF or Markdown")
-    p_eval.add_argument("--refs-dir", default=None, help="Directory of prior-year accepted PDFs (if omitted, auto-fetches via presets, OpenAlex, or arXiv!)")
+    p_eval.add_argument("--refs-dir", default=None, help="Directory of accepted reference PDFs (if omitted, auto-fetches via presets, OpenAlex, or arXiv!)")
     p_eval.add_argument("--oral-refs-dir", default=None, help="Optional local folder of top-tier Oral/Award PDFs for Stage 2 standing (defaults to <refs-dir>/oral or preset auto-fetch)")
     p_eval.add_argument("--oral-k", type=int, default=None, help=f"Number of disjoint top-tier peers for Stage 2 standing (default: {ORAL_K}, or {MIN_MODE_K} under --token-mode min)")
     p_eval.add_argument("--oral-awards", type=int, default=AWARD_QUOTA, help=f"Target number of official Best/Award ceiling peers in Stage 2 basket (default: {AWARD_QUOTA})")
     p_eval.add_argument("--no-oral", action="store_true", help="Skip Stage 2 top-tier Oral/Award cohort standing even when Stage 1 reaches Accept or Strong Accept")
+    p_eval.add_argument("--ref-venue", choices=["ICML", "ICLR"], type=str.upper,
+                        help="ICML 2027 only. Choose ICML 2026 (default) or ICLR 2027 peers for one ICML evaluation.")
     p_eval.add_argument("--ref-year", type=int, default=None, help="Prior year for auto-fetched references (default: year - 1)")
     p_eval.add_argument("--ref-topic", default="", help="Optional topic keyword override (auto-extracted from draft by default)")
     p_eval.add_argument("--ref-selection", choices=["topic_matched", "random"], default="topic_matched", help="Peer selection strategy: topic_matched (same subfield, default) or random (venue-wide)")
