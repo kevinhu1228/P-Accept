@@ -117,11 +117,6 @@ def test_one_icml_report_with_selected_peers(tmp_path, monkeypatch, option, sour
 
 
 def test_provisional_notice_only_emitted_when_stage2_uses_provisional_cohort(tmp_path):
-    base_args = cli.build_parser().parse_args([
-        "evaluate", "--candidate", "draft.pdf", "--venue", "ICML", "--year", "2027",
-        "--ref-venue", "ICLR", "--no-pdf",
-    ])
-    base_args = cli._resolve_reference_args(base_args)
     preset = provisional_preset("ICLR", 2027)
     assert preset is not None
 

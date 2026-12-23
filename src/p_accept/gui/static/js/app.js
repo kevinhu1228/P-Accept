@@ -457,7 +457,6 @@ function defaultOtherPresetKey() {
   const presets = sortedPresets();
   if (!presets.length) return "";
   const vName = activeVenueName().toUpperCase();
-  if (icmlPoolChoice() && findPresetByKey("iclr_2027")) return "iclr_2027";
   if (vName !== "ICLR" && findPresetByKey("iclr_2027")) return "iclr_2027";
   if (vName === "ICLR" && findPresetByKey("icml_2026")) return "icml_2026";
   const other = presets.find((p) => String(p.venue || "").toUpperCase() !== vName);
@@ -496,6 +495,100 @@ function renderConfigureKeepingFocus(focusId) {
     const next = document.getElementById(focusId);
     if (next) next.focus({ preventScroll: true });
   }
+}
+
+function selectReferencePool(mode, presetKey = "") {
+  state.refMode = mode;
+  if (mode === "other_preset") {
+    state.form.otherPresetKey = findPresetByKey(presetKey) ? presetKey : defaultOtherPresetKey();
+  } else if (mode === "preset") {
+    state.form.otherPresetKey = "";
+  }
+  state.preflight = null;
+  if (mode !== "local") state.peersResult = null;
+  renderConfigure();
+  if (mode !== "local") renderViewer();
+}
+
+function syncYearInput(rawYear) {
+  const wasIcml = icmlPoolChoice();
+  state.form.year = rawYear;
+  state.peersResult = null;
+  state.preflight = null;
+  state.resolvedVenueMeta = null;
+  const isFourDigitYear = /^\d{4}$/.test(String(rawYear || "").trim());
+  if (wasIcml !== icmlPoolChoice() || isFourDigitYear) {
+    if (isFourDigitYear) {
+      refreshVenueMeta();
+      runPageCheck();
+    }
+    renderConfigureKeepingFocus("inp-year");
+    renderViewer();
+    return;
+  }
+  updateCliPreviewDom();
+}
+
+function commitYearInput(rawYear) {
+  state.form.year = rawYear;
+  state.peersResult = null;
+  state.preflight = null;
+  state.resolvedVenueMeta = null;
+  refreshVenueMeta();
+  runPageCheck();
+  renderConfigure();
+  renderViewer();
+}
+
+function buildVenueRefPoolField(otherPreset) {
+  if (icmlPoolChoice()) {
+    const curVal = state.refMode === "other_preset" && otherPreset ? otherPreset.key : "icml_2026";
+    const quickOpts = [
+      el("option", { value: "icml_2026", selected: curVal === "icml_2026", text: "ICML 2026" }),
+      el("option", { value: "iclr_2027", selected: curVal === "iclr_2027", text: "ICLR 2027" }),
+    ];
+    if (otherPreset && otherPreset.key !== "icml_2026" && otherPreset.key !== "iclr_2027") {
+      quickOpts.push(el("option", {
+        value: otherPreset.key,
+        selected: true,
+        text: `${otherPreset.venue} ${otherPreset.year}`,
+      }));
+    }
+    return el("div", { class: "field" }, [
+      el("label", { for: "sel-ref-venue", text: t("labelReferencePool") }),
+      el("select", {
+        id: "sel-ref-venue",
+        onchange: (ev) => selectReferencePool(ev.target.value === "icml_2026" ? "preset" : "other_preset", ev.target.value),
+      }, quickOpts),
+    ]);
+  }
+  if (state.refMode === "other_preset" && otherPreset) {
+    return el("div", { class: "field" }, [
+      el("label", { for: "sel-ref-venue", text: t("labelReferencePool") }),
+      el("select", {
+        id: "sel-ref-venue",
+        onchange: (ev) => selectReferencePool(ev.target.value === "__default__" ? "preset" : "other_preset", ev.target.value),
+      }, [
+        el("option", { value: "__default__", selected: false, text: t("useDefaultPoolOption") }),
+        ...sortedPresets().map((p) => el("option", {
+          value: p.key,
+          selected: p.key === otherPreset.key,
+          text: `${p.venue} ${p.year}`,
+        })),
+      ]),
+    ]);
+  }
+  return el("div", { class: "field" }, [
+    el("label", { for: "inp-ref-year", text: t("labelRefYear") }),
+    el("input", {
+      id: "inp-ref-year",
+      type: "number",
+      value: state.form.refYear,
+      placeholder: "Auto",
+      oninput: (ev) => { state.form.refYear = ev.target.value; state.preflight = null; state.peersResult = null; updateCliPreviewDom(); },
+      onchange: (ev) => { state.form.refYear = ev.target.value; state.preflight = null; state.peersResult = null; updateCliPreviewDom(); },
+    }),
+  ]);
 }
 
 function buildEvalRequest({ allowProtocol = null, allowWeak = null } = {}) {
@@ -1391,109 +1484,6 @@ function buildVenueSection() {
   const totalConf = state.presetsData.total_conferences || 0;
   const totalPapers = state.presetsData.total_papers || 0;
 
-  const applyYearChange = (rawVal, { commit = false } = {}) => {
-    const wasIcml = icmlPoolChoice();
-    state.form.year = rawVal;
-    state.peersResult = null;
-    state.preflight = null;
-    state.resolvedVenueMeta = null;
-    const isIcml = icmlPoolChoice();
-    const isFourDigitYear = /^\d{4}$/.test(String(rawVal || "").trim());
-    if (commit) {
-      refreshVenueMeta();
-      runPageCheck();
-      renderConfigure();
-      renderViewer();
-      return;
-    }
-    if (wasIcml !== isIcml || isFourDigitYear) {
-      if (isFourDigitYear) {
-        refreshVenueMeta();
-        runPageCheck();
-      }
-      renderConfigureKeepingFocus("inp-year");
-      renderViewer();
-    } else {
-      updateCliPreviewDom();
-    }
-  };
-
-  let refPoolField;
-  if (icmlPoolChoice()) {
-    const curVal = state.refMode === "other_preset" && otherPreset ? otherPreset.key : "icml_2026";
-    const quickOpts = [
-      el("option", { value: "icml_2026", selected: curVal === "icml_2026", text: "ICML 2026" }),
-      el("option", { value: "iclr_2027", selected: curVal === "iclr_2027", text: "ICLR 2027" }),
-    ];
-    if (otherPreset && otherPreset.key !== "icml_2026" && otherPreset.key !== "iclr_2027") {
-      quickOpts.push(el("option", {
-        value: otherPreset.key,
-        selected: true,
-        text: `${otherPreset.venue} ${otherPreset.year}`,
-      }));
-    }
-    refPoolField = el("div", { class: "field" }, [
-      el("label", { for: "sel-ref-venue", text: t("labelReferencePool") }),
-      el("select", {
-        id: "sel-ref-venue",
-        onchange: (ev) => {
-          const val = ev.target.value;
-          if (val === "icml_2026") {
-            state.refMode = "preset";
-            state.form.otherPresetKey = "";
-          } else {
-            state.refMode = "other_preset";
-            state.form.otherPresetKey = val;
-          }
-          state.preflight = null;
-          state.peersResult = null;
-          renderConfigure();
-          renderViewer();
-        },
-      }, quickOpts),
-    ]);
-  } else if (state.refMode === "other_preset" && otherPreset) {
-    refPoolField = el("div", { class: "field" }, [
-      el("label", { for: "sel-ref-venue", text: t("labelReferencePool") }),
-      el("select", {
-        id: "sel-ref-venue",
-        onchange: (ev) => {
-          const val = ev.target.value;
-          if (val === "__default__") {
-            state.refMode = "preset";
-            state.form.otherPresetKey = "";
-          } else {
-            state.refMode = "other_preset";
-            state.form.otherPresetKey = val;
-          }
-          state.preflight = null;
-          state.peersResult = null;
-          renderConfigure();
-          renderViewer();
-        },
-      }, [
-        el("option", { value: "__default__", selected: false, text: t("useDefaultPoolOption") }),
-        ...sortedPresets().map((p) => el("option", {
-          value: p.key,
-          selected: p.key === otherPreset.key,
-          text: `${p.venue} ${p.year}`,
-        })),
-      ]),
-    ]);
-  } else {
-    refPoolField = el("div", { class: "field" }, [
-      el("label", { for: "inp-ref-year", text: t("labelRefYear") }),
-      el("input", {
-        id: "inp-ref-year",
-        type: "number",
-        value: state.form.refYear,
-        placeholder: "Auto",
-        oninput: (ev) => { state.form.refYear = ev.target.value; state.preflight = null; state.peersResult = null; updateCliPreviewDom(); },
-        onchange: (ev) => { state.form.refYear = ev.target.value; state.preflight = null; state.peersResult = null; updateCliPreviewDom(); },
-      }),
-    ]);
-  }
-
   const grid = el("div", { class: "field-grid" }, [
     el("div", { class: "field" }, [
       el("label", { for: "sel-venue", text: t("labelVenue") }),
@@ -1521,8 +1511,8 @@ function buildVenueSection() {
         id: "inp-year",
         type: "number",
         value: state.form.year,
-        oninput: (ev) => applyYearChange(ev.target.value, { commit: false }),
-        onchange: (ev) => applyYearChange(ev.target.value, { commit: true }),
+        oninput: (ev) => syncYearInput(ev.target.value),
+        onchange: (ev) => commitYearInput(ev.target.value),
       }),
     ]),
     state.form.venue === "__custom__" ? el("div", { class: "field field-span-2" }, [
@@ -1545,7 +1535,7 @@ function buildVenueSection() {
         },
       }),
     ]) : null,
-    refPoolField,
+    buildVenueRefPoolField(otherPreset),
     el("div", { class: "field" }, [
       el("label", { for: "inp-accept-rate" }, [subLabel(`${t("labelAcceptRate")} `, "π", "v", " (opt.)")]),
       el("input", {
@@ -1603,39 +1593,19 @@ function buildRefsSection() {
       type: "button",
       class: "seg-btn",
       "aria-pressed": String(state.refMode === "preset"),
-      onclick: () => {
-        state.refMode = "preset";
-        state.form.otherPresetKey = "";
-        state.preflight = null;
-        state.peersResult = null;
-        renderConfigure();
-        renderViewer();
-      },
+      onclick: () => selectReferencePool("preset"),
     }, [el("strong", { text: t("modePreset") }), el("span", { text: t("modePresetSub") })]),
     el("button", {
       type: "button",
       class: "seg-btn",
       "aria-pressed": String(state.refMode === "other_preset"),
-      onclick: () => {
-        state.refMode = "other_preset";
-        if (!findPresetByKey(state.form.otherPresetKey)) {
-          state.form.otherPresetKey = defaultOtherPresetKey();
-        }
-        state.preflight = null;
-        state.peersResult = null;
-        renderConfigure();
-        renderViewer();
-      },
+      onclick: () => selectReferencePool("other_preset", state.form.otherPresetKey),
     }, [el("strong", { text: t("modeOtherPreset") }), el("span", { text: t("modeOtherPresetSub") })]),
     el("button", {
       type: "button",
       class: "seg-btn",
       "aria-pressed": String(state.refMode === "local"),
-      onclick: () => {
-        state.refMode = "local";
-        state.preflight = null;
-        renderConfigure();
-      },
+      onclick: () => selectReferencePool("local"),
     }, [el("strong", { text: t("modeLocal") }), el("span", { text: t("modeLocalSub") })]),
   ]);
 
@@ -1644,13 +1614,7 @@ function buildRefsSection() {
       el("label", { for: "sel-other-preset", text: t("labelOtherPreset") }),
       el("select", {
         id: "sel-other-preset",
-        onchange: (ev) => {
-          state.form.otherPresetKey = ev.target.value;
-          state.preflight = null;
-          state.peersResult = null;
-          renderConfigure();
-          renderViewer();
-        },
+        onchange: (ev) => selectReferencePool("other_preset", ev.target.value),
       }, presets.map((p) => el("option", {
         value: p.key,
         selected: selectedOther ? p.key === selectedOther.key : false,

@@ -1909,6 +1909,19 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     return _write_evaluation_outputs(args=args, cand_path=cand_path, report_md=report_md, payload=payload)
 
 
+def _provisional_stage2_metadata(payload: dict[str, Any], ref_venue: str) -> dict[str, Any] | None:
+    """Return provisional-cohort metadata only when Stage 2 actually scored on a provisional cohort."""
+    oral_cmp = payload.get("oral_comparison")
+    if not isinstance(oral_cmp, dict) or oral_cmp.get("status") != "scored":
+        return None
+    if oral_cmp.get("cohort_tier") != PROVISIONAL_TOP and not oral_cmp.get("provisional"):
+        return None
+    if oral_cmp.get("provisional"):
+        return oral_cmp["provisional"]
+    preset = provisional_preset(ref_venue, payload.get("ref_year"))
+    return preset[PROVISIONAL_TOP] if preset else None
+
+
 def _write_evaluation_outputs(
     *,
     args: argparse.Namespace,
@@ -1930,26 +1943,13 @@ def _write_evaluation_outputs(
         normalize_venue_name(args.venue) == "ICML" and args.year == 2027
     ):
         report_md += f"\n\nThis {target_label} evaluation uses the {ref_venue} {payload['ref_year']} reference pool.\n"
-    oral_cmp = payload.get("oral_comparison")
-    used_provisional_stage2 = (
-        isinstance(oral_cmp, dict)
-        and oral_cmp.get("status") == "scored"
-        and (
-            oral_cmp.get("cohort_tier") == PROVISIONAL_TOP
-            or bool(oral_cmp.get("provisional"))
+    provisional_meta = _provisional_stage2_metadata(payload, ref_venue)
+    if provisional_meta:
+        payload["provisional_top"] = provisional_meta
+        report_md += (
+            "\n\nICLR 2027 uses unanimous 4/4 reviews as temporary Best Paper / Oral "
+            "proxies. Official award and presentation designations are pending.\n"
         )
-    )
-    if used_provisional_stage2:
-        provisional_meta = oral_cmp.get("provisional")
-        if not provisional_meta:
-            preset = provisional_preset(ref_venue, payload.get("ref_year"))
-            provisional_meta = preset[PROVISIONAL_TOP] if preset else None
-        if provisional_meta:
-            payload["provisional_top"] = provisional_meta
-            report_md += (
-                "\n\nICLR 2027 uses unanimous 4/4 reviews as temporary Best Paper / Oral "
-                "proxies. Official award and presentation designations are pending.\n"
-            )
 
     md_out.write_text(report_md, encoding="utf-8")
     json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
