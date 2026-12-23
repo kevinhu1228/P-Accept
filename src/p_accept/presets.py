@@ -108,16 +108,29 @@ def min_pages_for_venue(venue: str) -> int:
 def reference_pool_choice(
     venue: str, year: int | None, ref_venue: str | None, ref_year: int | None,
 ) -> tuple[str, int | None]:
-    """Resolve the ICML 2027 choice without changing the target venue or its prior."""
-    if not ref_venue:
+    """Resolve the peer reference venue & year without changing the target venue or its prior."""
+    if not ref_venue or not str(ref_venue).strip():
         return venue, ref_year
     ref = normalize_venue_name(ref_venue)
-    if normalize_venue_name(venue) != "ICML" or year != 2027 or ref not in {"ICML", "ICLR"}:
-        raise ValueError("--ref-venue is only available for ICML 2027. Choose ICML 2026 or ICLR 2027.")
-    expected = 2027 if ref == "ICLR" else 2026
-    if ref_year is not None and ref_year != expected:
-        raise ValueError(f"--ref-venue {ref} requires --ref-year {expected} for ICML 2027.")
-    return ref, expected
+    target = normalize_venue_name(venue)
+    # Convenient default year mapping for ICML 2027 when --ref-year is omitted.
+    if target == "ICML" and year == 2027 and ref_year is None:
+        if ref == "ICLR":
+            return ref, 2027
+        if ref == "ICML":
+            return ref, 2026
+    if ref != target:
+        preset = resolve_preset(ref, target_year=year, ref_year=ref_year)
+        if not preset or (ref_year is not None and int(preset["year"]) != int(ref_year)):
+            if ref_year is not None:
+                raise ValueError(f"No bundled preset catalog found for {ref} {ref_year}.")
+            raise ValueError(f"No bundled preset catalog found for reference venue '{ref}'.")
+        return preset["venue"], int(preset["year"])
+    if ref_year is not None:
+        preset = resolve_preset(ref, ref_year=ref_year)
+        if preset is not None and int(preset["year"]) != int(ref_year):
+            raise ValueError(f"No bundled preset catalog found for {ref} {ref_year}.")
+    return ref, ref_year
 
 
 def resolve_preset(

@@ -712,8 +712,25 @@ def test_icml_peer_selector_keeps_icml_calibration(gui_env):
     assert status == 200
     assert peers["preset"]["key"] == "iclr_2027"
     assert peers["main_body_page_limit"] == baseline["venue_info"]["main_body_page_limit"]
-    assert client.post_json("/api/preflight-check", {**req, "ref_year": 2026})[0] == 400
-    assert client.post_json("/api/peers/search", {**req, "year": 2026})[0] == 400
+    # General cross-venue preset selection works across venues/years and preserves target calibration.
+    status, alt_pre = client.post_json("/api/preflight-check", {**req, "ref_year": 2026})
+    assert status == 200 and alt_pre["venue_info"] == baseline["venue_info"]
+    assert alt_pre["cli_preview"][alt_pre["cli_preview"].index("--ref-year") + 1] == "2026"
+    neurips_base = {
+        "candidate_id": cfg["prefill"]["candidate_id"], "venue": "NeurIPS",
+        "year": 2027, "model": "claude-cli:opus",
+    }
+    status, n_base = client.post_json("/api/preflight-check", neurips_base)
+    assert status == 200
+    n_cross = {**neurips_base, "ref_venue": "ICLR", "ref_year": 2027}
+    status, n_pre = client.post_json("/api/preflight-check", n_cross)
+    assert status == 200 and n_pre["venue_info"] == n_base["venue_info"]
+    status, n_peers = client.post_json("/api/peers/search", n_cross)
+    assert status == 200 and n_peers["preset"]["key"] == "iclr_2027"
+    assert n_peers["main_body_page_limit"] == n_base["venue_info"]["main_body_page_limit"]
+    # Invalid / non-existent preset catalogs still return 400.
+    assert client.post_json("/api/preflight-check", {**req, "ref_year": 2020})[0] == 400
+    assert client.post_json("/api/peers/search", {**req, "ref_venue": "NONEXISTENT_CONF"})[0] == 400
 
 
 def test_job_subprocess_sse_replay_and_cancel(gui_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

@@ -158,7 +158,7 @@ Kinetix 在创新性上排第 2，实验排名则接近第 5。[评审速览](fi
 p-accept evaluate --candidate ./draft.pdf --venue ICML --year 2027 --ref-venue ICLR --out ./review.pdf
 ```
 
-每次评估只使用一组参照论文，生成一份 ICML 报告。录用率先验、审稿噪声和页数限制均沿用 ICML 2027 的设置。选择 ICLR 2027 时使用同年校正。可用 `--refs-dir PATH` 指定本地 PDF 目录，并将高分参照论文放在 `PATH/oral/` 下。ICLR 选项按标题或来源记录匹配录用论文目录。常规 ICLR 2027 评估仍默认使用 ICLR 2026 的参照论文。
+每次评估只使用一组参照论文，生成一份报告。你也可以在图形界面工作台的「**使用其他预设参考池**」或通过 `--ref-venue <会议> --ref-year <年份>` 从全部内置目录中任选其他参考池；录用率先验、审稿噪声和页数限制始终沿用目标会议的设置。2027 目标年份选择 ICLR 2027 时使用同年校正。可用 `--refs-dir PATH` 指定本地 PDF 目录，并将高分参照论文放在 `PATH/oral/` 下。跨会议预设模式按标题或来源记录匹配录用论文目录。常规 ICLR 2027 评估仍默认使用 ICLR 2026 的参照论文。
 
 [ICLR 2027 目录](DATA_SOURCES.md#iclr-2027) 收录了 10,876 篇已确认录用的论文。其中 39 篇获得全体审稿人满分（4/4），在官方名单公布前，暂用作第二阶段的**最佳论文及口头报告参照组**。可用 `p-accept search-peers --candidate ./draft.pdf --venue ICLR --ref-year 2027 --oral-only` 在本地预览。
 

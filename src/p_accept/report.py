@@ -491,12 +491,17 @@ def format_report_markdown(
         oral_k = int(oral_comparison.get("k_refs") or len(oral_refs) or 10)
         oral_rk = oral_comparison.get("ranking") or {}
         oral_pw = oral_comparison.get("pairwise") or {}
+        stage2_heading = (
+            f"## Stage 2: Standing Among {oral_k} {peer_label} {cohort_lbl}"
+            if oral_comparison.get("cohort_tier") == "provisional_top"
+            else f"## Stage 2: Standing Among {oral_k} Top-Tier {peer_label} {cohort_lbl} Peers"
+        )
         lines.extend(
             [
                 "",
                 "---",
                 "",
-                f"## Stage 2: Standing Among {oral_k} Top-Tier {peer_label} {cohort_lbl} Peers",
+                stage2_heading,
                 "",
                 f"> **Summary:** {oral_summary(oral_comparison)} *(Stage 1 $P(\\text{{Accept}})$ is untouched — Stage 2 evaluates relative standing within accepted papers.)*",
                 "",

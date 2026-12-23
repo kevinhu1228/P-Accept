@@ -160,7 +160,7 @@ An ICML 2027 review uses **ICML 2026** peers by default. To compare with newer p
 p-accept evaluate --candidate ./draft.pdf --venue ICML --year 2027 --ref-venue ICLR --out ./review.pdf
 ```
 
-Each run uses one pool and produces one ICML report. The target prior, reviewer noise and page limit stay with ICML 2027. ICLR 2027 peers use the same-year recency adjustment. To supply local papers, use `--refs-dir PATH` with top references in `PATH/oral/`. The ICLR option matches files to the accepted catalog by title or provenance. Ordinary ICLR 2027 evaluations still default to ICLR 2026 peers.
+Each run uses one pool and produces one report. You can also choose any bundled preset catalog as an alternate reference pool in the GUI workbench (**Other Preset Pool**) or via `--ref-venue <VENUE> --ref-year <YEAR>`. The target prior, reviewer noise and page limit always stay with `--venue` / `--year`. ICLR 2027 peers use the same-year recency adjustment for 2027 targets. To supply local papers, use `--refs-dir PATH` with top references in `PATH/oral/`. Cross-venue preset runs match files to the accepted catalog by title or provenance. Ordinary ICLR 2027 evaluations still default to ICLR 2026 peers.
 
 The [ICLR 2027 catalog](DATA_SOURCES.md#iclr-2027) includes 10,876 accepted papers. For Stage 2, the 39 with unanimous 4/4 reviews serve as **provisional Best Paper / Oral references** pending official designations. Preview these locally with `p-accept search-peers --candidate ./draft.pdf --venue ICLR --ref-year 2027 --oral-only`.
 
