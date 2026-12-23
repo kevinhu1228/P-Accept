@@ -110,15 +110,66 @@ def test_one_icml_report_with_selected_peers(tmp_path, monkeypatch, option, sour
     assert r["calibration"]["venue_accept_rate"] == pi
     assert r["venue_noise_info"] == {"noise_ratio_v": noise, "n_reviewers": reviewers}
     assert f"{source} {year}" in out.with_suffix(".md").read_text()
-    if source == "ICLR":
-        assert r["provisional_top"]["official"] is False
-        assert "provisional Best Paper" in build_report_html(r)
-        assert "暂定参照" in build_report_html(r, lang="zh")
-    else:
-        assert "provisional_top" not in r
+    # Page-limit rejection skips Stage 2, so the Stage-2 provisional proxy notice must not appear.
+    assert "provisional_top" not in r
+    assert "provisional Best Paper" not in build_report_html(r)
+    assert "暂定参照" not in build_report_html(r, lang="zh")
 
 
-def test_icml_search_uses_one_matching_preset(tmp_path, capsys):
+def test_provisional_notice_only_emitted_when_stage2_uses_provisional_cohort(tmp_path):
+    preset = provisional_preset("ICLR", 2027)
+    assert preset is not None
+
+    for status in (None, {"status": "below_threshold"}, {"status": "disabled"}, {"status": "unavailable"}):
+        out = tmp_path / f"no_s2_{status['status'] if status else 'none'}.pdf"
+        args = cli.build_parser().parse_args([
+            "evaluate", "--candidate", "draft.pdf", "--venue", "ICML", "--year", "2027",
+            "--ref-venue", "ICLR", "--out", str(out), "--no-pdf",
+        ])
+        args = cli._resolve_reference_args(args)
+        payload = {
+            "venue": "ICML", "year": 2027, "ref_year": 2027,
+            "calibration": {"p_accept": 0.2, "venue_accept_rate": 0.269},
+            "ranking": {"k_refs": 10, "n_permutations": 1, "dim_mean_ranks": {"overall": 8.0}},
+            "oral_comparison": status,
+            "protocol_audit": {"k_refs": 10, "permutations": 1, "ref_venue": "ICLR", "ref_year": 2027, "references": []},
+        }
+        assert cli._write_evaluation_outputs(args=args, cand_path=Path("draft.pdf"), report_md="# Report", payload=payload) == 0
+        saved = json.loads(out.with_suffix(".json").read_text())
+        assert "provisional_top" not in saved
+        assert "provisional" not in out.with_suffix(".md").read_text().lower()
+        assert "provisional Best Paper" not in build_report_html(saved)
+        assert "暂定参照" not in build_report_html(saved, lang="zh")
+
+    out_scored = tmp_path / "with_s2.pdf"
+    args_scored = cli.build_parser().parse_args([
+        "evaluate", "--candidate", "draft.pdf", "--venue", "ICML", "--year", "2027",
+        "--ref-venue", "ICLR", "--out", str(out_scored), "--no-pdf",
+    ])
+    args_scored = cli._resolve_reference_args(args_scored)
+    payload_scored = {
+        "venue": "ICML", "year": 2027, "ref_year": 2027,
+        "calibration": {"p_accept": 0.85, "venue_accept_rate": 0.269},
+        "ranking": {"k_refs": 10, "n_permutations": 1, "dim_mean_ranks": {"overall": 2.0}},
+        "oral_comparison": {
+            "status": "scored",
+            "cohort_tier": PROVISIONAL_TOP,
+            "provisional": preset[PROVISIONAL_TOP],
+            "k_refs": 10,
+            "ref_venue": "ICLR",
+            "ref_year": 2027,
+        },
+        "protocol_audit": {"k_refs": 10, "permutations": 1, "ref_venue": "ICLR", "ref_year": 2027, "references": []},
+    }
+    assert cli._write_evaluation_outputs(args=args_scored, cand_path=Path("draft.pdf"), report_md="# Report", payload=payload_scored) == 0
+    saved_scored = json.loads(out_scored.with_suffix(".json").read_text())
+    assert saved_scored["provisional_top"]["official"] is False
+    assert "temporary Best Paper / Oral proxies" in out_scored.with_suffix(".md").read_text()
+    assert "provisional Best Paper" in build_report_html(saved_scored)
+    assert "暂定参照" in build_report_html(saved_scored, lang="zh")
+
+
+def test_icml_and_cross_venue_search_uses_matching_preset(tmp_path, capsys):
     draft = tmp_path / "draft.md"
     draft.write_text("# A language model for visual learning")
     base = ["search-peers", "--candidate", str(draft), "--venue", "ICML", "--year", "2027", "--json"]
@@ -127,9 +178,23 @@ def test_icml_search_uses_one_matching_preset(tmp_path, capsys):
         preview = json.loads(capsys.readouterr().out)
         assert (preview["preset"]["venue"], preview["preset"]["year"]) == (source, year)
         assert preview["main_body_page_limit"] == cli.lookup_venue_page_limit("ICML", 2027)
-    assert cli.main(base + ["--ref-venue", "ICLR", "--ref-year", "2026"]) == 2
-    assert cli.main(base + ["--ref-venue", "ICLR", "--venue", "NeurIPS"]) == 2
-    assert cli.main(base + ["--ref-venue", "ICLR", "--year", "2026"]) == 2
+    # Cross-venue selection works for other bundled presets and keeps the target venue's page limit.
+    assert cli.main(base + ["--ref-venue", "ICLR", "--ref-year", "2026"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert (preview["preset"]["venue"], preview["preset"]["year"]) == ("ICLR", 2026)
+    assert preview["main_body_page_limit"] == cli.lookup_venue_page_limit("ICML", 2027)
+
+    assert cli.main([
+        "search-peers", "--candidate", str(draft), "--venue", "NeurIPS", "--year", "2027",
+        "--ref-venue", "ICLR", "--ref-year", "2027", "--json",
+    ]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert (preview["preset"]["venue"], preview["preset"]["year"]) == ("ICLR", 2027)
+    assert preview["main_body_page_limit"] == cli.lookup_venue_page_limit("NeurIPS", 2027)
+
+    # Non-existent preset venue or missing exact ref-year still fails cleanly.
+    assert cli.main(base + ["--ref-venue", "ICLR", "--ref-year", "2020"]) == 2
+    assert cli.main(base + ["--ref-venue", "NONEXISTENT_CONF"]) == 2
 
 
 def test_comparison_keeps_local_paths_and_stage_two_source(tmp_path, monkeypatch):
@@ -161,6 +226,14 @@ def test_comparison_filters_foreign_cached_papers_and_wrong_years():
     meta = {"old.pdf": {"year": 2026}}
     assert list(cli._catalog_peers([foreign, stale, candidate], preset, meta)) == [candidate]
     assert candidate.metadata["tier"] == record["tier"]
+
+    # Non-OpenReview presets (without openreview_id) must also work cleanly in _catalog_peers.
+    cvpr = resolve_preset("CVPR", ref_year=2025)
+    cvpr_rec = load_preset_papers(cvpr)[0]
+    assert "openreview_id" not in cvpr_rec
+    cvpr_cand = RawPaper("cvpr_good", cvpr_rec["title"], "Local CVPR manuscript", source_path="cvpr.pdf")
+    cvpr_meta = {"cvpr.pdf": {"paper_id": cvpr_rec["id"], "venue": "CVPR", "year": 2025}}
+    assert list(cli._catalog_peers([cvpr_cand], cvpr, cvpr_meta)) == [cvpr_cand]
 
 
 def test_unavailable_snapshot_stops_before_evaluation(monkeypatch):

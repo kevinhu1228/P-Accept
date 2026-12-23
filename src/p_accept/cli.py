@@ -311,8 +311,9 @@ def _resolve_reference_args(args: argparse.Namespace) -> argparse.Namespace:
     args.comparison_preset = None
     if normalize_venue_name(args.ref_venue) != normalize_venue_name(getattr(args, "venue", "")):
         preset = resolve_preset(args.ref_venue, ref_year=args.ref_year)
-        if not preset or int(preset["year"]) != args.ref_year:
-            raise ValueError("ICLR 2027 peers require the exact 2027 preset.")
+        if not preset or (args.ref_year is not None and int(preset["year"]) != int(args.ref_year)):
+            label = f"{args.ref_venue} {args.ref_year}" if args.ref_year is not None else args.ref_venue
+            raise ValueError(f"Cross-venue reference pool requires the exact bundled preset for {label}.")
         args.comparison_preset = preset
     elif normalize_venue_name(args.ref_venue) == "ICML" and getattr(args, "year", None) == 2027:
         print("ICML 2027 defaults to ICML 2026 peers. Use --ref-venue ICLR to select ICLR 2027 instead.",
@@ -365,9 +366,9 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
             "ref_venue": args.ref_venue,
         }, ensure_ascii=False, indent=2))
     elif preset is None:
-        print(f"No preset catalog found for {args.venue}.")
+        print(f"No preset catalog found for {args.ref_venue}.")
     elif not matches and getattr(args, "oral_only", False):
-        print(f"No tagged oral or award peers found for {args.venue} {preset['year']}.")
+        print(f"No tagged oral or award peers found for {args.ref_venue} {preset['year']}.")
     else:
         print(f"{preset['venue']} {preset['year']} accepted peers")
         if preset.get(PROVISIONAL_TOP):
@@ -1163,7 +1164,8 @@ def _catalog_peers(candidates: Iterable[RawPaper], preset: dict, provenance: dic
             continue
         if meta.get("venue") and normalize_venue_name(meta["venue"]) != preset["venue"]:
             continue
-        if meta.get("paper_id") and meta["paper_id"] not in {record["id"], record["openreview_id"]}:
+        valid_ids = {v for v in (record.get("id"), record.get("openreview_id")) if v}
+        if meta.get("paper_id") and meta["paper_id"] not in valid_ids:
             continue
         paper.metadata["tier"] = record["tier"]
         yield paper
@@ -1542,7 +1544,10 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             eff_topic = extract_candidate_topic_query(cand, max_terms=5)
         query_text = (cand.abstract or cand.raw_text) if ref_selection == "topic_matched" else ""
         if comparison_preset:
-            print(f"[0/4] Fetching {required_k} matched ICLR 2027 accepts from the pinned catalog.")
+            print(
+                f"[0/4] Fetching {required_k} matched {comparison_preset['venue']} "
+                f"{comparison_preset['year']} accepts from the pinned catalog."
+            )
             _, matches = search_preset_peers(
                 query_text or eff_topic, args.ref_venue, ref_year=prior_yr,
                 candidate_title=cand.title, top_k=max(40, required_k),
@@ -1813,7 +1818,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         permutations=eff_permutations,
         pipeline="v2.5" if pairwise_res is not None else "v2",
         ref_selection=ref_selection,
-        ref_source=("preset:iclr_2027" if comparison_preset else "auto_openalex_arxiv")
+        ref_source=(f"preset:{comparison_preset['key']}" if comparison_preset else "auto_openalex_arxiv")
         if auto_fetched else f"local:{refs_dir.name}",
         ref_year=prior_yr,
         vision=actual_vision_used,
@@ -1904,6 +1909,19 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     return _write_evaluation_outputs(args=args, cand_path=cand_path, report_md=report_md, payload=payload)
 
 
+def _provisional_stage2_metadata(payload: dict[str, Any], ref_venue: str) -> dict[str, Any] | None:
+    """Return provisional-cohort metadata only when Stage 2 actually scored on a provisional cohort."""
+    oral_cmp = payload.get("oral_comparison")
+    if not isinstance(oral_cmp, dict) or oral_cmp.get("status") != "scored":
+        return None
+    if oral_cmp.get("cohort_tier") != PROVISIONAL_TOP and not oral_cmp.get("provisional"):
+        return None
+    if oral_cmp.get("provisional"):
+        return oral_cmp["provisional"]
+    preset = provisional_preset(ref_venue, payload.get("ref_year"))
+    return preset[PROVISIONAL_TOP] if preset else None
+
+
 def _write_evaluation_outputs(
     *,
     args: argparse.Namespace,
@@ -1920,14 +1938,18 @@ def _write_evaluation_outputs(
 
     ref_venue = getattr(args, "ref_venue", None) or args.venue
     payload["ref_venue"] = ref_venue
-    if normalize_venue_name(args.venue) == "ICML" and args.year == 2027:
-        report_md += f"\n\nThis ICML 2027 evaluation uses the {ref_venue} {payload['ref_year']} reference pool.\n"
-    if normalize_venue_name(ref_venue) == "ICLR" and payload.get("ref_year") == 2027:
-        preset = provisional_preset("ICLR", 2027)
-        if preset:
-            payload["provisional_top"] = preset[PROVISIONAL_TOP]
-            report_md += ("\n\nICLR 2027 uses unanimous 4/4 reviews as temporary Best Paper / Oral "
-                          "proxies. Official award and presentation designations are pending.\n")
+    target_label = f"{args.venue} {args.year}" if args.year else str(args.venue)
+    if normalize_venue_name(ref_venue) != normalize_venue_name(args.venue) or (
+        normalize_venue_name(args.venue) == "ICML" and args.year == 2027
+    ):
+        report_md += f"\n\nThis {target_label} evaluation uses the {ref_venue} {payload['ref_year']} reference pool.\n"
+    provisional_meta = _provisional_stage2_metadata(payload, ref_venue)
+    if provisional_meta:
+        payload["provisional_top"] = provisional_meta
+        report_md += (
+            "\n\nICLR 2027 uses unanimous 4/4 reviews as temporary Best Paper / Oral "
+            "proxies. Official award and presentation designations are pending.\n"
+        )
 
     md_out.write_text(report_md, encoding="utf-8")
     json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -2403,8 +2425,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--candidate", required=True, help="Candidate PDF, text, or Markdown file")
     p_search.add_argument("--venue", required=True, help="Target conference acronym")
     p_search.add_argument("--year", type=int, help="Target submission year")
-    p_search.add_argument("--ref-venue", choices=["ICML", "ICLR"], type=str.upper,
-                        help="ICML 2027 only. Choose ICML 2026 (default) or ICLR 2027 peers for one ICML evaluation.")
+    p_search.add_argument("--ref-venue", default=None,
+                        help="Optional alternate preset venue for the reference peer pool (keeps target venue page limit and calibration).")
     p_search.add_argument("--ref-year", type=int, help="Preferred reference year")
     p_search.add_argument("--top", type=int, default=15, help="Number of ranked matches")
     p_search.add_argument("--download-dir", type=Path, help="Download verified PDFs into this directory")
@@ -2442,8 +2464,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--oral-k", type=int, default=None, help=f"Number of disjoint top-tier peers for Stage 2 standing (default: {ORAL_K}, or {MIN_MODE_K} under --token-mode min)")
     p_eval.add_argument("--oral-awards", type=int, default=AWARD_QUOTA, help=f"Target number of official Best/Award ceiling peers in Stage 2 basket (default: {AWARD_QUOTA})")
     p_eval.add_argument("--no-oral", action="store_true", help="Skip Stage 2 top-tier Oral/Award cohort standing even when Stage 1 reaches Accept or Strong Accept")
-    p_eval.add_argument("--ref-venue", choices=["ICML", "ICLR"], type=str.upper,
-                        help="ICML 2027 only. Choose ICML 2026 (default) or ICLR 2027 peers for one ICML evaluation.")
+    p_eval.add_argument("--ref-venue", default=None,
+                        help="Optional alternate preset venue for the reference peer pool (keeps target venue prior, noise, and page limit).")
     p_eval.add_argument("--ref-year", type=int, default=None, help="Prior year for auto-fetched references (default: year - 1)")
     p_eval.add_argument("--ref-topic", default="", help="Optional topic keyword override (auto-extracted from draft by default)")
     p_eval.add_argument("--ref-selection", choices=["topic_matched", "random"], default="topic_matched", help="Peer selection strategy: topic_matched (same subfield, default) or random (venue-wide)")
