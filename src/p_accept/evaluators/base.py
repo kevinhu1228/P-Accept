@@ -54,7 +54,7 @@ _POST_SUBSCORES_KEYS: frozenset[str] = frozenset(
 
 def _repair_json_structure(candidate: str) -> str:
     """Conservatively repair common LLM single-line JSON brace slips before fallback parsing."""
-    s = re.sub(r",\s*([}\]])", r"\1", candidate.strip())
+    s = candidate.strip()
     out: list[str] = []
     stack: list[list[Any]] = []
     in_str = False
@@ -211,14 +211,14 @@ def extract_json_object(text: str) -> dict[str, Any]:
             if isinstance(obj, dict):
                 return obj
         except json.JSONDecodeError:
-            # Remove trailing commas before } or ]
-            cleaned = re.sub(r",\s*([}\]])", r"\1", candidate)
+            # Preserve quoted text (including escaped quotes) while removing trailing commas.
+            cleaned = re.sub(r'("(?:[^"\\]|\\.)*")|,\s*(?=[}\]])', r"\1", candidate)
             try:
                 obj = json.loads(cleaned)
                 if isinstance(obj, dict):
                     return obj
             except json.JSONDecodeError:
-                repaired = _repair_json_structure(candidate)
+                repaired = _repair_json_structure(cleaned)
                 try:
                     obj = json.loads(repaired)
                     if isinstance(obj, dict):
