@@ -1,8 +1,12 @@
-"""Fit v2.7 on cached ICLR 2023 features and score held-out benchmarks offline."""
+"""Reproduce v2.7 benchmarks offline from the cached features in results/."""
 
 from __future__ import annotations
 
+import argparse
 import json
+import math
+import sys
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +23,7 @@ from p_accept.calibration import (
     evaluate_predictions,
     oracle_merit_probability,
 )
+from p_accept.ranking import damped_min_core
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "results"
@@ -28,7 +33,10 @@ PW_COLUMNS = ("pw_win_rate", "pw_margin_mean")
 ALPHA_PW = 0.35
 SEED = 42
 ICLR25 = {"venue_accept_rate": 0.317, "venue_noise_ratio": 3.15, "venue_n_reviewers": 3.7}
+ARCH_NOISE = {"venue_noise_ratio": 2.0, "venue_n_reviewers": 5.0}
 MODEL_PREFIX = "codex_gpt-6.2-"
+LW_PATH = CONFIGS / f"calibration_weights_v2_{MODEL_PREFIX}sol.json"
+PW_PATH = CONFIGS / "calibration_weights_v25_pairwise_sol.json"
 MATCH_KEYS = ("paper_id", "pdf_sha256", "tier", "avg_rating", "y_accept")
 
 
@@ -54,23 +62,31 @@ def matrix(rows, columns):
 
 
 def served_v2(features):
-    """Recompute r_min_core as ranking.feature_dict_v2 serves it (stored rows hold the strict min)."""
-    low, second, _ = sorted(features[k] for k in ("r_novelty", "r_methodology", "r_experiments"))
-    return {**features, "r_min_core": 0.5 * low + 0.5 * second}
+    """Apply Stage B's current definition without changing the historical feature cache."""
+    core = damped_min_core(features["r_novelty"], features["r_methodology"], features["r_experiments"])
+    return {**features, "r_min_core": core}
 
 
 def labels(rows):
     return np.array([row["y_accept"] for row in rows], dtype=int)
 
 
-def metrics(rows, probabilities, venue_rate=None):
+def metrics(rows, probabilities, venue_rate=None, *, n_boot=2000):
     return evaluate_predictions(
         labels(rows), probabilities, ratings=matrix(rows, ("avg_rating",)).ravel(),
-        true_venue_rate=venue_rate,
+        true_venue_rate=venue_rate, n_boot=n_boot,
     )
 
 
-def fit_training():
+def shipped_calibrators():
+    """Use the same Core6 and pairwise weights as the evaluation CLI."""
+    if read_json(LW_PATH) != read_json(CONFIGS / "calibration_weights.json"):
+        raise ValueError(f"CLI weights in {LW_PATH.name} differ from calibration_weights.json")
+    return PriorAdjustedCalibrator.load(LW_PATH), PriorAdjustedCalibrator.load(PW_PATH)
+
+
+def fit_training(*, refit=True, n_boot=2000):
+    """Reproduce out-of-fold metrics using temporary fits on the five training splits."""
     lw_path = RESULTS / "v26" / f"v26_iclr23_lw_topic_matched_N200_{MODEL_PREFIX}sol.json"
     pw_path = RESULTS / "v26" / f"v26_iclr23_pw_topic_matched_N120_{MODEL_PREFIX}sol.json"
     lw_index = index_rows(read_json(lw_path)["rows"], 200, "ICLR2023_")
@@ -113,11 +129,14 @@ def fit_training():
         return {"version": "2.7", "method": "Dawes equal-weight", "source": str(path.relative_to(ROOT)),
                 "model": "codex:gpt-6.2-sol", "active_features": list(active), "n_training": n}
 
-    lw = fit_lw(np.arange(len(y)), metadata=metadata(lw_path, CORE6_FEATURE_COLUMNS, 200))
-    pw = fit_pw(has_pw, metadata=metadata(pw_path, PW_COLUMNS, 120))
+    if refit:
+        lw = fit_lw(np.arange(len(y)), metadata=metadata(lw_path, CORE6_FEATURE_COLUMNS, 200))
+        pw = fit_pw(has_pw, metadata=metadata(pw_path, PW_COLUMNS, 120))
+    else:
+        lw, pw = shipped_calibrators()
     return lw, pw, {
-        "listwise": metrics(lw_rows, oof_lw),
-        "fused": metrics([lw_index[pid] for pid in lw_index if pid in pw_index], oof_fused[has_pw]),
+        "listwise": metrics(lw_rows, oof_lw, n_boot=n_boot),
+        "fused": metrics([lw_index[pid] for pid in lw_index if pid in pw_index], oof_fused[has_pw], n_boot=n_boot),
         "n_folds": folds.n_splits,
     }
 
@@ -147,7 +166,7 @@ def tier_means(rows, key):
             for tier in sorted({r["tier"] for r in rows})}
 
 
-def score_clean(lw, pw):
+def score_clean(lw, pw, *, n_boot=2000):
     outputs, indices = {}, {}
     keys = {"naive": "naive_p", "oracle": "p_oracle_venue", "1shot": "p_1shot_venue"}
     for model in ("sol", "astra"):
@@ -155,11 +174,15 @@ def score_clean(lw, pw):
         data = read_json(path)
         rows = data["rows"]
         indices[model] = index_rows(rows, 60, "ICLR2025_")
+        if data["model"] != f"codex:gpt-6.2-{model}":
+            raise ValueError(f"Unexpected model in {path.name}")
+        data["n"] = len(rows)
+        data["mean_swap_consistency"] = float(np.mean([r["swap_consistency_rate"] for r in rows]))
         for row in rows:
             row.update(score(lw, pw, row["features_v2"], row, **ICLR25))
         for mode, key in keys.items():
             suffix = mode if mode == "naive" else f"{mode}_venue"
-            data[f"metrics_{suffix}"] = metrics(rows, [r[key] for r in rows], ICLR25["venue_accept_rate"])
+            data[f"metrics_{suffix}"] = metrics(rows, [r[key] for r in rows], ICLR25["venue_accept_rate"], n_boot=n_boot)
         for mode in ("oracle", "1shot"):
             data[f"tier_mean_{mode}"] = tier_means(rows, keys[mode])
         outputs[path] = data
@@ -170,7 +193,7 @@ def score_clean(lw, pw):
     rows = []
     for pid in sorted(sol):
         row = {key: sol[pid][key] for key in MATCH_KEYS}
-        if any(astra[pid][key] != value for key, value in row.items()):
+        if any(astra[pid][key] != value for key, value in row.items()) or sol[pid]["ref_ids"] != astra[pid]["ref_ids"]:
             raise ValueError(f"Clean cohort metadata differs for {pid}")
         for model, model_rows in indices.items():
             row[f"{model}_naive_p"] = model_rows[pid]["naive_p"]
@@ -186,7 +209,7 @@ def score_clean(lw, pw):
 
     def cohort_metrics(cohort):
         return {
-            model: {mode: metrics(cohort, [r[f"{model}_p_{mode}"] for r in cohort], ICLR25["venue_accept_rate"])
+            model: {mode: metrics(cohort, [r[f"{model}_p_{mode}"] for r in cohort], ICLR25["venue_accept_rate"], n_boot=n_boot)
                     for mode in ("1shot", "oracle")}
             for model in ("sol", "astra", "ens")
         }
@@ -211,7 +234,7 @@ def score_clean(lw, pw):
         for model, data in zip(indices, outputs.values(), strict=True)
     }
     all_metrics["ens"] = {
-        mode: metrics(rows, [r[f"ens_p_{mode}"] for r in rows], ICLR25["venue_accept_rate"])
+        mode: metrics(rows, [r[f"ens_p_{mode}"] for r in rows], ICLR25["venue_accept_rate"], n_boot=n_boot)
         for mode in ("1shot", "oracle")
     }
     outputs[OUT / "v27_iclr25_clean_crossmodel_N60.json"] = {
@@ -226,7 +249,8 @@ def score_clean(lw, pw):
     return outputs, {"all": all_metrics, "decided": cohort_metrics(decided), "inter_model": inter_model}
 
 
-def architecture_metrics(lw, pw):
+def architecture_predictions(lw, pw):
+    """Join the 45 matched papers once for the benchmark and both architecture plots."""
     sol = index_rows(read_json(RESULTS / "v2" / f"v2_arch_val_{MODEL_PREFIX}sol.json")["rows"], 45)
     ensemble = index_rows(read_json(RESULTS / "v25" / "v25_arch_val.json")["rows"], 45)
     if sol.keys() != ensemble.keys():
@@ -237,19 +261,25 @@ def architecture_metrics(lw, pw):
         for key in ("year", "is_award", "test_venue_key"):
             if row[key] != combined[key]:
                 raise ValueError(f"Architecture metadata differs for {pid}")
-        venue = {"venue_accept_rate": combined["pi_v"], "venue_noise_ratio": 2.0, "venue_n_reviewers": 5.0}
+        venue = {"venue_accept_rate": combined["pi_v"], **ARCH_NOISE}
         predictions.append({
-            "year": row["year"], "is_award": row["is_award"],
+            "paper_id": pid, "year": row["year"], "is_award": row["is_award"],
+            "v2": row["p_accept"],  # Original fit, before the v2 weights file was replaced by Core6.
             "sol": score(lw, pw, row["features_v2"], combined, **venue)["p_1shot_venue"],
             "ens": score(lw, pw, combined["features_v25_ens"], combined, **venue)["p_1shot_venue"],
         })
+    return predictions
+
+
+def architecture_metrics(lw, pw, *, n_boot=2000):
+    predictions = architecture_predictions(lw, pw)
 
     def cohort_metrics(cohort):
         y = np.array([r["is_award"] for r in cohort], dtype=int)
         output = {"n": len(cohort), "n_award": int(y.sum())}
         for model in ("sol", "ens"):
             p = matrix(cohort, (model,)).ravel()
-            auc, lo, hi = bootstrap_ci(y, p, roc_auc_score, n_boot=2000)
+            auc, lo, hi = bootstrap_ci(y, p, roc_auc_score, n_boot=n_boot)
             best, regular = p[y == 1], p[y == 0]
             output[model] = {
                 "roc_auc": auc, "roc_auc_ci95": [lo, hi],
@@ -291,30 +321,86 @@ def print_metrics(summary):
                   f"Mann-Whitney p={m['mann_whitney_p']:.4g}  mean lift={m['mean_lift']:+.4f}")
 
 
-def main():
-    lw, pw, oof = fit_training()
-    lw_path = CONFIGS / f"calibration_weights_v2_{MODEL_PREFIX}sol.json"
-    pw_path = CONFIGS / "calibration_weights_v25_pairwise_sol.json"
-    lw.save(lw_path)
-    lw.save(CONFIGS / "calibration_weights.json")
-    pw.save(pw_path)
-    lw = PriorAdjustedCalibrator.load(lw_path)
-    pw = PriorAdjustedCalibrator.load(pw_path)
-    outputs, clean = score_clean(lw, pw)
+def benchmark_outputs(lw, pw, oof, *, n_boot=2000):
+    outputs, clean = score_clean(lw, pw, n_boot=n_boot)
     summary = {
         "version": "2.7", "alpha_pw": ALPHA_PW,
-        "venue_parameters": {
-            "iclr2025": ICLR25,
-            "architecture": {"venue_noise_ratio": 2.0, "venue_n_reviewers": 5.0},
-        },
+        "venue_parameters": {"iclr2025": ICLR25, "architecture": ARCH_NOISE},
         "iclr2023_oof": oof, "iclr2025_clean_v1": clean,
-        "architecture_zero_shot": architecture_metrics(lw, pw),
+        "architecture_zero_shot": architecture_metrics(lw, pw, n_boot=n_boot),
     }
-    for path, data in outputs.items():
-        write_json(path, data)
-    write_json(OUT / "v27_benchmark_summary.json", summary)
-    print_metrics(summary)
+    outputs[OUT / "v27_benchmark_summary.json"] = summary
+    return outputs
+
+
+def differences(saved, replay, path, *, quick=False):
+    """Identify stale JSON fields, allowing for rounding across numerical libraries."""
+    if isinstance(replay, dict) and isinstance(saved, dict):
+        for key in sorted(saved.keys() ^ replay.keys()):
+            yield f"{path}.{key} is {'missing' if key in replay else 'unexpected'}"
+        for key in replay:
+            if key in saved and not (quick and key.endswith("_ci95")):
+                yield from differences(saved[key], replay[key], f"{path}.{key}", quick=quick)
+    elif isinstance(replay, list) and isinstance(saved, list):
+        if len(saved) != len(replay):
+            yield f"{path} has {len(saved)} entries, expected {len(replay)}"
+            return
+        for i, (a, b) in enumerate(zip(saved, replay)):
+            label = b.get("paper_id", i) if isinstance(b, dict) else i
+            yield from differences(a, b, f"{path}[{label}]", quick=quick)
+    elif isinstance(replay, float) and type(saved) in (int, float):
+        if not math.isfinite(replay) or not math.isclose(saved, replay, rel_tol=1e-7, abs_tol=1e-8):
+            yield f"{path} saved={saved}, replay={replay}"
+    elif type(saved) is not type(replay) or saved != replay:
+        yield f"{path} differs"
+
+
+def check_outputs(outputs, *, quick=False):
+    stale = False
+    for path, replay in outputs.items():
+        if not path.is_file():
+            print(f"Missing {path.name}", file=sys.stderr)
+            stale = True
+            continue
+        mismatches = differences(read_json(path), replay, path.name, quick=quick)
+        for message in islice(mismatches, 3):
+            print(message, file=sys.stderr)
+            stale = True
+    if stale:
+        print("v2.7 replay differs from results/v27. No files were changed.", file=sys.stderr)
+        return 1
+    coverage = "point estimates only" if quick else "including 95% bootstrap intervals"
+    print(f"v2.7 replay OK ({coverage}): {len(outputs)} files match the shipped calibration.")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Without a mode, refit and write weights and results.")
+    parser.add_argument("--check", action="store_true", help="Verify committed results with shipped weights, read-only.")
+    parser.add_argument("--quick", action="store_true", help="Skip bootstrap intervals during --check.")
+    args = parser.parse_args(argv)
+    if args.quick and not args.check:
+        parser.error("--quick requires --check")
+
+    n_boot = 0 if args.quick else 2000
+    try:
+        lw, pw, oof = fit_training(refit=not args.check, n_boot=n_boot)
+        if args.check:
+            outputs = benchmark_outputs(lw, pw, oof, n_boot=n_boot)
+            return check_outputs(outputs, quick=args.quick)
+
+        lw.save(LW_PATH)
+        lw.save(CONFIGS / "calibration_weights.json")
+        pw.save(PW_PATH)
+        lw, pw = shipped_calibrators()
+        outputs = benchmark_outputs(lw, pw, oof)
+        for path, data in outputs.items():
+            write_json(path, data)
+        print_metrics(outputs[OUT / "v27_benchmark_summary.json"])
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        parser.exit(1, f"v2.7 benchmark failed: {exc}\n")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
