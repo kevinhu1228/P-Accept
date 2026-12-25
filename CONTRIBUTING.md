@@ -14,7 +14,7 @@ To avoid wasted effort on misaligned architectural or statistical changes, pleas
   2. Why existing protocol guards, blinding checks, or weights miss it;
   3. The falsifiable validation experiment or deterministic test criterion you propose adding.
   Wait for maintainer discussion/acceptance before opening the PR.
-- **New Venue Configs & Preset Catalog Updates**: Proposals to add conferences to `configs/venues.yaml` or extend `data/presets/` should start with an Issue specifying the authoritative source for historical acceptance rates ($\pi_v$), committee review-noise parameters ($v_v, m_v$) if known, and metadata provenance (see [`DATA_SOURCES.md`](DATA_SOURCES.md) and [`scripts/build_preset_catalog.py`](scripts/build_preset_catalog.py)).
+- **New Venue Configs & Preset Catalog Updates**: Proposals to add conferences to `configs/venues.yaml` or extend `data/presets/` should start with an Issue specifying the authoritative source for historical acceptance rates ($\pi_v$), committee review-noise parameters ($v_v, m_v$) if known, and metadata provenance (see [`DATA_SOURCES.md`](DATA_SOURCES.md) and [`scripts/build_preset_catalog.py`](scripts/build_preset_catalog.py)). Running that script, or anything under `experiments/`, needs the optional extra: `uv pip install -e ".[dev,experiments]"`.
 
 ---
 
