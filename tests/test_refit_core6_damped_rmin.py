@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from experiments.fit_v27_calibrators import served_v2
 from p_accept.calibration import PriorAdjustedCalibrator
 from p_accept.ranking import ComparativeRankResult
 
@@ -35,6 +36,13 @@ def served_features(row: dict) -> dict[str, float]:
         veto_delta=stored["veto_delta"],
     )
     return result.feature_dict_v2()
+
+
+def test_offline_features_match_stage_b_without_mutating_the_cache() -> None:
+    for row in json.loads(TRAINING.read_text(encoding="utf-8"))["rows"]:
+        original = row["features_v2"].copy()
+        assert served_v2(row["features_v2"]) == served_features(row)
+        assert row["features_v2"] == original
 
 
 @pytest.mark.parametrize("filename", ["calibration_weights.json", "calibration_weights_v2_codex_gpt-6.2-sol.json"])

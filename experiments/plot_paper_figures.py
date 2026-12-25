@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import tempfile
+from io import StringIO
 from pathlib import Path
 
-import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib import gridspec
 from scipy import stats
-from scipy.special import expit, logit
 from sklearn.metrics import roc_auc_score, roc_curve
 
-from p_accept.calibration import FEATURE_COLUMNS_V2, PriorAdjustedCalibrator, oracle_merit_probability
+from p_accept.calibration import expected_calibration_error, oracle_merit_probability
+
+if __package__:
+    from . import fit_v27_calibrators as v27
+else:
+    import fit_v27_calibrators as v27
 
 ROOT = Path(__file__).resolve().parents[1]
 RES_DIR = ROOT / "results"
@@ -44,6 +50,7 @@ def setup_style() -> None:
             "axes.facecolor": "white",
             "savefig.facecolor": "white",
             "savefig.dpi": 300,
+            "svg.hashsalt": "p-accept",
             "figure.dpi": 200,
             "font.family": "sans-serif",
             "font.sans-serif": ["DejaVu Sans", "Liberation Sans", "Arial"],
@@ -78,7 +85,10 @@ def save_fig(fig: plt.Figure, stem: str) -> None:
     png_path = OUT_DIR / f"{stem}.png"
     svg_path = OUT_DIR / f"{stem}.svg"
     fig.savefig(png_path, bbox_inches="tight", pad_inches=0.06, dpi=300)
-    fig.savefig(svg_path, bbox_inches="tight", pad_inches=0.06)
+    # Keep regenerated SVGs diffable: no timestamps or trailing spaces in path data.
+    svg = StringIO()
+    fig.savefig(svg, format="svg", bbox_inches="tight", pad_inches=0.06, metadata={"Date": None})
+    svg_path.write_text("".join(line.rstrip() + "\n" for line in svg.getvalue().splitlines()), encoding="utf-8")
     plt.close(fig)
     print(f"Saved {png_path.relative_to(ROOT)} & {svg_path.relative_to(ROOT)}")
 
@@ -91,20 +101,6 @@ def _sig_stars(p: float) -> str:
     if p < 0.05:
         return "*"
     return ""
-
-
-def _compute_ece(y_true: np.ndarray, p_pred: np.ndarray, n_bins: int = 10) -> float:
-    bins = np.linspace(0.0, 1.0, n_bins + 1)
-    ece = 0.0
-    n = len(y_true)
-    for i in range(n_bins):
-        if i == n_bins - 1:
-            mask = (p_pred >= bins[i]) & (p_pred <= bins[i + 1])
-        else:
-            mask = (p_pred >= bins[i]) & (p_pred < bins[i + 1])
-        if mask.sum() > 0:
-            ece += (mask.sum() / n) * abs(float(p_pred[mask].mean()) - float(y_true[mask].mean()))
-    return float(ece)
 
 
 # ---------------------------------------------------------------------------
@@ -671,31 +667,18 @@ def plot_fig5_ablations() -> None:
 # Figure 6: v2.7 Architecture Progression + Unfiltered ICLR 2025 6-Tier Plot
 # ---------------------------------------------------------------------------
 def plot_fig6_v25_unfiltered_and_arch() -> None:
-    benchmark = _load_v27("v27_benchmark_summary.json")
-    alpha_pw = benchmark["alpha_pw"]
-    arch_noise = benchmark["venue_parameters"]["architecture"]
-    iclr_venue = benchmark["venue_parameters"]["iclr2025"]
-    cal_v2 = PriorAdjustedCalibrator.load(ROOT / "configs" / "calibration_weights_v2_codex_gpt-6.2-sol.json")
-    cal_lw = PriorAdjustedCalibrator.load(ROOT / "configs" / "calibration_weights.json")
-    cal_pw = PriorAdjustedCalibrator.load(ROOT / "configs" / "calibration_weights_v25_pairwise_sol.json")
+    cal_lw, cal_pw = v27.shipped_calibrators()
+    arch = v27.architecture_predictions(cal_lw, cal_pw)
+    iclr_venue = v27.ICLR25
+    exp4 = json.loads((RES_DIR / "exp4_arch_validation.json").read_text(encoding="utf-8"))
+    exp4_rows = {r["paper_id"]: r for r in exp4["codex:gpt-6.2-sol"]["rows"]}
 
-    darch_v25 = json.loads((RES_DIR / "v25" / "v25_arch_val.json").read_text(encoding="utf-8"))["rows"]
-    darch_v2 = {r["paper_id"]: r for r in json.loads((RES_DIR / "v2" / "v2_arch_val_codex_gpt-6.2-sol.json").read_text(encoding="utf-8"))["rows"]}
-    exp4_rows = {r["paper_id"]: r for r in json.loads((RES_DIR / "exp4_arch_validation.json").read_text(encoding="utf-8"))["codex:gpt-6.2-sol"]["rows"]}
-
-    y_aw = np.array([int(r["is_award"]) for r in darch_v25], dtype=int)
-    is26 = np.array([r["year"] == 2026 for r in darch_v25], dtype=bool)
-    pi_arr = np.array([r["pi_v"] for r in darch_v25], dtype=float)
-
-    naive_s = np.array([exp4_rows[r["paper_id"]]["naive_overall_score"] for r in darch_v25], dtype=float)
-    v1_p = np.array([exp4_rows[r["paper_id"]]["p_accept"] for r in darch_v25], dtype=float)
-    X_sol = np.array([[darch_v2[r["paper_id"]]["features_v2"][c] for c in FEATURE_COLUMNS_V2] for r in darch_v25], dtype=float)
-    X_pw = np.array([[r["pw_win_rate"], r["pw_margin_mean"]] for r in darch_v25], dtype=float)
-
-    p_v2 = expit(logit(pi_arr) + cal_v2.predict_log_likelihood_ratio(X_sol))
-    llr_sol_n = cal_lw.predict_log_likelihood_ratio(X_sol, **arch_noise)
-    llr_pw_n = cal_pw.predict_log_likelihood_ratio(X_pw, **arch_noise)
-    p_v27_fused = expit(logit(pi_arr) + (1 - alpha_pw) * llr_sol_n + alpha_pw * llr_pw_n)
+    y_aw = np.array([int(r["is_award"]) for r in arch])
+    is26 = np.array([r["year"] == 2026 for r in arch])
+    naive_s = np.array([exp4_rows[r["paper_id"]]["naive_overall_score"] for r in arch])
+    v1_p = np.array([exp4_rows[r["paper_id"]]["p_accept"] for r in arch])
+    p_v2 = np.array([r["v2"] for r in arch])
+    p_v27_fused = np.array([r["sol"] for r in arch])
 
     stages = [
         ("Naive\n1–10", naive_s),
@@ -711,7 +694,7 @@ def plot_fig6_v25_unfiltered_and_arch() -> None:
     d25_dec = json.loads((RES_DIR / "v2" / "v2_iclr25_test_codex_gpt-6.2-sol.json").read_text(encoding="utf-8"))["rows"]
     d25_w = json.loads((RES_DIR / "v25" / "v25_withdrawn_codex_gpt-6.2-sol.json").read_text(encoding="utf-8"))["test_withdrawn_rows"]
     all25 = d25_dec + d25_w
-    X25 = np.array([[r["features_v2"][c] for c in FEATURE_COLUMNS_V2] for r in all25], dtype=float)
+    X25 = v27.matrix([v27.served_v2(r["features_v2"]) for r in all25], cal_lw.feature_names)
     p25_1shot = cal_lw.predict_proba(X25, **iclr_venue)
     p25 = np.array([
         oracle_merit_probability(float(p), ai_noise_var=cal_lw.ai_noise_var, **iclr_venue)
@@ -721,7 +704,7 @@ def plot_fig6_v25_unfiltered_and_arch() -> None:
     ratings = np.array([r.get("avg_rating") if r.get("avg_rating") is not None else np.nan for r in all25], dtype=float)
     valid = ~np.isnan(ratings)
     rho25, _ = stats.spearmanr(p25[valid], ratings[valid])
-    ece25 = _compute_ece(y25, p25_1shot, n_bins=10)
+    ece25 = expected_calibration_error(y25, p25_1shot)
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.8, 3.55), gridspec_kw={"width_ratios": [0.98, 1.18], "wspace": 0.28})
 
@@ -743,7 +726,7 @@ def plot_fig6_v25_unfiltered_and_arch() -> None:
             fontweight="bold",
             color=DARK_NAVY,
         )
-        y2_off = 0.012 if idx != 0 else 0.012
+        y2_off = 0.012
         ax1.text(
             bar2.get_x() + bar2.get_width() / 2 + 0.04,
             bar2.get_height() + y2_off,
@@ -764,17 +747,6 @@ def plot_fig6_v25_unfiltered_and_arch() -> None:
     ax1.xaxis.grid(False)
     ax1.set_title("(a) Zero-Shot Arch Progression", pad=7)
     ax1.legend(loc="upper left", fontsize=8.4, handlelength=1.2, borderpad=0.3)
-    ax1.text(
-        0.98,
-        0.03,
-        "*p<.05  **p<.01  ***p<.001",
-        transform=ax1.transAxes,
-        ha="right",
-        va="bottom",
-        fontsize=7.8,
-        color="#334155",
-        bbox={"boxstyle": "round,pad=0.22", "facecolor": "#f8fafc", "edgecolor": "#cbd5e1", "linewidth": 0.8},
-    )
 
     # Panel (b): 6-tier unfiltered ICLR 2025
     tier_specs = [
@@ -816,27 +788,17 @@ def plot_fig6_v25_unfiltered_and_arch() -> None:
 
     ax2.plot(positions, means_t, color="#0f172a", marker="D", markersize=4.8, linewidth=1.6, zorder=5, label="Oracle Tier Mean")
     prior = 100 * iclr_venue["venue_accept_rate"]
-    ax2.axhline(prior, color=SLATE, linestyle="--", linewidth=1.15, zorder=2, label=f"Unfiltered Rate ({prior:.1f}%)")
+    ax2.axhline(prior, color=SLATE, linestyle="--", linewidth=1.15, zorder=2, label=f"ICLR Prior ({prior:.1f}%)")
     ax2.set_xticks(positions)
     ax2.set_xticklabels([f"{lbl}\n({len(v)})" for (_, lbl, _), v in zip(tier_specs, tier_vals)], fontsize=8.5)
     ax2.set_ylim(0, 128)
     ax2.set_yticks([0, 20, 40, 60, 80, 100])
     ax2.set_ylabel("Oracle P(Accept) (%)")
     ax2.xaxis.grid(False)
-    ax2.set_title(f"(b) Unfiltered ICLR 2025 Oracle (N={len(all25)})", pad=7)
+    ax2.set_title(f"(b) ICLR 2025 Listwise (N={len(all25)})", pad=7)
     ax2.legend(loc="upper center", ncol=2, fontsize=8.3, columnspacing=0.9, handlelength=1.4, borderpad=0.28)
-    ax2.text(
-        0.98,
-        0.03,
-        f"ρ = {rho25:.3f} · ECE = {ece25:.3f}",
-        transform=ax2.transAxes,
-        ha="right",
-        va="bottom",
-        fontsize=8.4,
-        fontweight="bold",
-        color="#0f172a",
-        bbox={"boxstyle": "round,pad=0.26", "facecolor": "#f8fafc", "edgecolor": "#cbd5e1", "linewidth": 0.8},
-    )
+    ax1.set_xlabel("*p<.05   **p<.01   ***p<.001", fontsize=8.5, labelpad=16)
+    ax2.set_xlabel(f"ρ = {rho25:.3f} · 1-shot ECE = {ece25:.3f}", fontsize=8.5)
 
     fig.subplots_adjust(left=0.08, right=0.985, top=0.89, bottom=0.18)
     save_fig(fig, "paper_fig6_v25_unfiltered_and_arch")
@@ -846,35 +808,17 @@ def plot_fig6_v25_unfiltered_and_arch() -> None:
 # Figure 7: Zero-Shot Architecture ROC Curves (N=45) & Per-Venue Breakdown (N=110)
 # ---------------------------------------------------------------------------
 def plot_fig7_arch_zeroshot_detail() -> None:
-    benchmark = _load_v27("v27_benchmark_summary.json")
-    alpha_pw = benchmark["alpha_pw"]
-    noise = benchmark["venue_parameters"]["architecture"]
-    cal_lw = PriorAdjustedCalibrator.load(ROOT / "configs" / "calibration_weights.json")
-    cal_pw = PriorAdjustedCalibrator.load(ROOT / "configs" / "calibration_weights_v25_pairwise_sol.json")
-
-    d_v25 = json.loads((RES_DIR / "v25" / "v25_arch_val.json").read_text(encoding="utf-8"))["rows"]
-    d_v2 = {r["paper_id"]: r for r in json.loads((RES_DIR / "v2" / "v2_arch_val_codex_gpt-6.2-sol.json").read_text(encoding="utf-8"))["rows"]}
+    arch = v27.architecture_predictions(*v27.shipped_calibrators())
     exp4_all = json.loads((RES_DIR / "exp4_arch_validation.json").read_text(encoding="utf-8"))["codex:gpt-6.2-sol"]
     exp4_rows = {r["paper_id"]: r for r in exp4_all["rows"]}
     ast_rows = {r["paper_id"]: r for r in json.loads((RES_DIR / "final_flagship_astra.json").read_text(encoding="utf-8"))["exp4_arch"]["rows"]}
 
-    y = np.array([int(r["is_award"]) for r in d_v25], dtype=int)
-    pi_arr = np.array([r["pi_v"] for r in d_v25], dtype=float)
-
-    s_naive = np.array([exp4_rows[r["paper_id"]]["naive_overall_score"] for r in d_v25], dtype=float)
-    s_v1_sol = np.array([exp4_rows[r["paper_id"]]["p_accept"] for r in d_v25], dtype=float)
-    s_v1_ast = np.array([ast_rows[r["paper_id"]]["p_accept"] for r in d_v25], dtype=float)
-
-    X_sol = np.array([[d_v2[r["paper_id"]]["features_v2"][c] for c in FEATURE_COLUMNS_V2] for r in d_v25], dtype=float)
-    X_ens = np.array([[r["features_v25_ens"][c] for c in FEATURE_COLUMNS_V2] for r in d_v25], dtype=float)
-    X_pw = np.array([[r["pw_win_rate"], r["pw_margin_mean"]] for r in d_v25], dtype=float)
-
-    llr_sol = cal_lw.predict_log_likelihood_ratio(X_sol, **noise)
-    llr_ens = cal_lw.predict_log_likelihood_ratio(X_ens, **noise)
-    llr_pw = cal_pw.predict_log_likelihood_ratio(X_pw, **noise)
-
-    s_v27_sol = expit(logit(pi_arr) + (1 - alpha_pw) * llr_sol + alpha_pw * llr_pw)
-    s_v27_ens = expit(logit(pi_arr) + (1 - alpha_pw) * llr_ens + alpha_pw * llr_pw)
+    y = np.array([int(r["is_award"]) for r in arch])
+    s_naive = np.array([exp4_rows[r["paper_id"]]["naive_overall_score"] for r in arch])
+    s_v1_sol = np.array([exp4_rows[r["paper_id"]]["p_accept"] for r in arch])
+    s_v1_ast = np.array([ast_rows[r["paper_id"]]["p_accept"] for r in arch])
+    s_v27_sol = np.array([r["sol"] for r in arch])
+    s_v27_ens = np.array([r["ens"] for r in arch])
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.6, 3.35), gridspec_kw={"width_ratios": [1.0, 1.16], "wspace": 0.28})
 
@@ -910,7 +854,7 @@ def plot_fig7_arch_zeroshot_detail() -> None:
 
     x2 = np.arange(len(vkeys))
     w2 = 0.37
-    bp = ax2.bar(x2 - w2 / 2, p_aucs, width=w2, color=NAVY, alpha=0.92, edgecolor="white", label="P-Accept (Zero-Shot)")
+    bp = ax2.bar(x2 - w2 / 2, p_aucs, width=w2, color=NAVY, alpha=0.92, edgecolor="white", label="P-Accept v1")
     bn = ax2.bar(x2 + w2 / 2, n_aucs, width=w2, color=LIGHT_SLATE, edgecolor=SLATE, linewidth=0.8, label="Naive Rubric Score")
     ax2.axhline(0.5, color=CRIMSON, linestyle="--", linewidth=1.1, zorder=1)
     for b_p, b_n in zip(bp, bn):
@@ -918,7 +862,7 @@ def plot_fig7_arch_zeroshot_detail() -> None:
         ax2.text(b_n.get_x() + b_n.get_width() / 2 + 0.02, b_n.get_height() + 0.018, f"{b_n.get_height():.2f}", ha="center", va="bottom", fontsize=7.5, color="#475569")
 
     ax2.set_xticks(x2)
-    ax2.set_xticklabels(vlbls, fontsize=9.0)
+    ax2.set_xticklabels(vlbls, fontsize=8.0)
     ax2.set_ylim(0.0, 1.08)
     ax2.set_yticks([0.0, 0.25, 0.50, 0.75, 1.0])
     ax2.set_ylabel("AUROC (Best vs. Regular)")
@@ -930,17 +874,19 @@ def plot_fig7_arch_zeroshot_detail() -> None:
     save_fig(fig, "paper_fig7_arch_zeroshot_detail")
 
 
-def main() -> None:
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch-only", action="store_true", help="Rebuild only the architecture plots (6 and 7).")
+    args = parser.parse_args(argv)
     setup_style()
-    print("Generating high-legibility technical report figures in figures/paper/ ...")
-    plot_fig1_naive_failures()
-    plot_fig2_architecture()
-    plot_fig3_iclr_calibration()
-    plot_fig4_intermodel_alignment()
-    plot_fig5_ablations()
+    if not args.arch_only:
+        plot_fig1_naive_failures()
+        plot_fig2_architecture()
+        plot_fig3_iclr_calibration()
+        plot_fig4_intermodel_alignment()
+        plot_fig5_ablations()
     plot_fig6_v25_unfiltered_and_arch()
     plot_fig7_arch_zeroshot_detail()
-    print("All 7 paper figures generated successfully.")
 
 
 if __name__ == "__main__":
