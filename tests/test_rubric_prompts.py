@@ -951,6 +951,17 @@ def test_rubric_vision_fallback_and_no_blind_markdown(tmp_path: Path, monkeypatc
         cli.main(["rubric", "--candidate", str(md_cand), "--no-blind", "--json"])
 
 
+def test_extract_json_object_preserves_quoted_commas_during_repair() -> None:
+    from p_accept.evaluators.base import extract_json_object
+
+    summary = 'Examples: ", ]" and {a,} with a backslash \\,]'
+    raw = '{"summary": ' + json.dumps(summary) + ', "scores": [1, 2, ], }'
+    expected = {"summary": summary, "scores": [1, 2]}
+    assert extract_json_object(raw) == expected
+    # An extra closing brace triggers the structural repair pass as well.
+    assert extract_json_object(raw + "}") == expected
+
+
 def test_extract_json_object_repairs_subscores_and_eof_brace_slips() -> None:
     from p_accept.evaluators.base import extract_json_object
 
